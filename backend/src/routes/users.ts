@@ -6,9 +6,10 @@ export default async function userRoutes(fastify: FastifyInstance, options: Fast
   fastify.addHook('preHandler', authMiddleware);
 
   // Get current user profile
-  fastify.get('/me', async (request) => {
+  fastify.get('/me', async (request, reply) => {
     const { userId } = (request as any).user;
     const user = await userService.getById(userId);
+    if (!user) return reply.code(401).send({ success: false, message: 'User is unavailable' });
     return { success: true, data: user };
   });
 

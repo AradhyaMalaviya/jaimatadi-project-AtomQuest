@@ -1,72 +1,60 @@
 import React, { useEffect, useState } from 'react';
-import { MOCK_USERS } from '../types';
 import type { User } from '../types';
 import { AuthContext } from './AuthContext';
-import {
-  api,
-  clearAccessToken,
-  clearStoredCurrentUser,
-  getAccessToken,
-  getStoredCurrentUser,
-  setAccessToken,
-  setStoredCurrentUser,
-} from '../services/api';
+import { api, clearLegacySession, SESSION_EXPIRED_EVENT } from '../services/api';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [currentUser, setCurrentUser] = useState<User | null>(() => getStoredCurrentUser());
-  const [users, setUsers] = useState<User[]>(MOCK_USERS);
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [users, setUsers] = useState<User[]>([]);
+  const [mockUsers, setMockUsers] = useState<User[]>([]);
+  const [ssoEnabled, setSsoEnabled] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
 
   useEffect(() => {
-    let isMounted = true;
-
-    const initializeAuth = async () => {
-      try {
-        const availableUsers = await api.getAuthUsers();
-        if (isMounted) setUsers(availableUsers);
-
-        if (getAccessToken()) {
-          const user = await api.getCurrentUser();
-          if (isMounted) {
-            setCurrentUser(user);
-            setStoredCurrentUser(user);
-          }
-        }
-      } catch {
-        clearAccessToken();
-        clearStoredCurrentUser();
-        if (isMounted) setCurrentUser(null);
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
+    let active = true;
+    const clearSession = () => {
+      setCurrentUser(null);
+      setUsers([]);
     };
-
-    void initializeAuth();
-
+    window.addEventListener(SESSION_EXPIRED_EVENT, clearSession);
+    clearLegacySession();
+    const initialize = async () => {
+      const [options, session] = await Promise.allSettled([api.getAuthOptions(), api.restoreSession()]);
+      if (!active) return;
+      if (options.status === 'fulfilled') {
+        setMockUsers(options.value.mockUsers);
+        setSsoEnabled(options.value.ssoEnabled);
+      }
+      if (session.status === 'fulfilled' && session.value) {
+        const user = session.value.user;
+        const directory = await api.getDirectory(user).catch(() => [user]);
+        if (!active) return;
+        setUsers(directory);
+        setCurrentUser(user);
+      }
+      setIsLoading(false);
+    };
+    void initialize();
     return () => {
-      isMounted = false;
+      active = false;
+      window.removeEventListener(SESSION_EXPIRED_EVENT, clearSession);
     };
   }, []);
 
   const login = async (userId: string) => {
-    const response = await api.login(userId);
-    setAccessToken(response.accessToken);
-    setStoredCurrentUser(response.user);
-    setCurrentUser(response.user);
+    const { user } = await api.login(userId);
+    setUsers(await api.getDirectory(user).catch(() => [user]));
+    setCurrentUser(user);
   };
 
   const logout = async () => {
-    try {
-      await api.logout();
-    } finally {
-      clearAccessToken();
-      clearStoredCurrentUser();
-      setCurrentUser(null);
-    }
+    await api.logout();
+    setCurrentUser(null);
+    setUsers([]);
   };
 
   return (
-    <AuthContext.Provider value={{ currentUser, login, logout, users, isLoading }}>
+    <AuthContext.Provider value={{ currentUser, login, logout, users, mockUsers, ssoEnabled, isLoading }}>
       {children}
     </AuthContext.Provider>
   );

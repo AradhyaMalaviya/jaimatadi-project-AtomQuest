@@ -1,8 +1,9 @@
-import Fastify from 'fastify';
+import Fastify, { LogController } from 'fastify';
 import cors from '@fastify/cors';
 import cookie from '@fastify/cookie';
 import pino from 'pino';
 import { env } from './config/env';
+import { prisma } from './db/client';
 
 // Route imports
 import authRoutes from './routes/auth';
@@ -11,19 +12,25 @@ import goalSheetRoutes from './routes/goalSheets';
 import checkInRoutes from './routes/checkIns';
 import auditEventRoutes from './routes/auditEvents';
 import reportRoutes from './routes/reports';
+import cycleRoutes from './routes/cycles';
 import { initJobs } from './jobs';
 
 export const buildApp = async () => {
   const app = Fastify({
-    logger: pino({
+    logController: new LogController({
+      disableRequestLogging: request => request.url.split('?')[0] === '/api/auth/callback/sso',
+    }),
+    loggerInstance: pino({
       level: env.NODE_ENV === 'production' ? 'info' : 'debug',
       transport: env.NODE_ENV !== 'production' ? { target: 'pino-pretty' } : undefined,
     }),
   });
 
   await app.register(cors, {
-    origin: env.ALLOWED_ORIGINS.split(','),
+    origin: env.ALLOWED_ORIGINS,
     credentials: true,
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE'],
+    allowedHeaders: ['Authorization', 'Content-Type'],
   });
 
   await app.register(cookie, {
@@ -37,7 +44,7 @@ export const buildApp = async () => {
 
   app.get('/health/ready', async (req, reply) => {
     try {
-      // Readiness check
+      await prisma.performanceCycle.findFirst({ select: { name: true } });
       return { status: 'ready' };
     } catch {
       return reply.status(503).send({ status: 'not ready' });
@@ -51,20 +58,27 @@ export const buildApp = async () => {
   app.register(checkInRoutes, { prefix: '/api/check-ins' });
   app.register(auditEventRoutes, { prefix: '/api/audit-events' });
   app.register(reportRoutes, { prefix: '/api/reports' });
+  app.register(cycleRoutes, { prefix: '/api/cycles' });
 
   // Initialize jobs
-  initJobs();
+  const reportJob = initJobs(app.log);
+  app.addHook('onClose', async () => { reportJob?.stop(); });
 
   // Global Error Handler
   app.setErrorHandler((error, request, reply) => {
-    if (error.statusCode && error.statusCode >= 400 && error.statusCode < 500) {
+    if (error instanceof Error && 'statusCode' in error && typeof error.statusCode === 'number' &&
+        error.statusCode >= 400 && error.statusCode < 500) {
       return reply.status(error.statusCode).send({ success: false, error: { code: 'BAD_REQUEST', message: error.message } });
     }
     app.log.error(error);
     if (env.NODE_ENV === 'production') {
       return reply.status(500).send({ success: false, error: { code: 'INTERNAL_ERROR', message: 'An unexpected error occurred' } });
     }
-    return reply.status(500).send({ success: false, error: { code: 'INTERNAL_ERROR', message: error.message, details: error.stack } });
+    const cause = error instanceof Error ? error : undefined;
+    return reply.status(500).send({
+      success: false,
+      error: { code: 'INTERNAL_ERROR', message: cause?.message || 'An unexpected error occurred', details: cause?.stack },
+    });
   });
 
   return app;
@@ -73,7 +87,7 @@ export const buildApp = async () => {
 if (require.main === module) {
   buildApp()
     .then((app) => {
-      app.listen({ port: env.PORT, host: '0.0.0.0' }, (err) => {
+      app.listen({ port: env.PORT, host: env.HOST ?? (env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1') }, (err) => {
         if (err) {
           app.log.error(err);
           process.exit(1);

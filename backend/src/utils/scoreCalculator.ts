@@ -1,17 +1,17 @@
 import { Goal, Achievement } from '@prisma/client';
 
 export const calculateScore = (goal: Partial<Goal>, achievement: Partial<Achievement> | undefined): number | null => {
-  if (!achievement || achievement.actual === undefined || achievement.actual === '') return null;
-
-  if (achievement.overrideScore !== undefined && achievement.overrideScore !== null) {
+  if (achievement?.overrideScore != null) {
     return achievement.overrideScore;
   }
 
   const target = goal.target;
-  const actual = achievement.actual;
+  const actual = achievement?.actual;
+  if (actual == null || !String(actual).trim()) return null;
 
   if (goal.uom === 'ZERO') {
-    return Number(actual) === 0 ? 100 : 0;
+    const number = Number(actual);
+    return Number.isFinite(number) ? (number === 0 ? 100 : 0) : null;
   }
 
   if (goal.uom === 'TIMELINE') {
@@ -25,7 +25,7 @@ export const calculateScore = (goal: Partial<Goal>, achievement: Partial<Achieve
   const numTarget = Number(target);
   const numActual = Number(actual);
 
-  if (isNaN(numTarget) || isNaN(numActual)) return null;
+  if (!Number.isFinite(numTarget) || !Number.isFinite(numActual)) return null;
 
   let score: number;
 

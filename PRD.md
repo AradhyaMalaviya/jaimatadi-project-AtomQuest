@@ -8,15 +8,15 @@
 | Document Type | Product Requirements Document |
 | Version | 2.0 |
 | Prepared For | AtomQuest Hackathon 1.0 and post-hackathon product handoff |
-| Current Prototype Status | Phase 1 through Phase 4 complete; Phase 5 foundation in progress |
+| Current Status | Hackathon scope complete. Phase 5 pilot implementation available. Deployment acceptance pending. |
 | Primary Platform | Web application |
-| Current Persistence | Backend API with Prisma/PostgreSQL foundation; browser storage only keeps auth session tokens |
+| Current Persistence | PostgreSQL through Prisma. The server stores sessions, the browser holds the HttpOnly session cookie, and access tokens stay in memory. |
 
 ## 2. Product Overview
 
 AtomQuest is a role-based web portal for goal setting, manager approval, quarterly achievement tracking, and performance visibility. It helps an organization move from manual goal tracking to a structured digital workflow where goals are measurable, validated, reviewed, locked, tracked, and eventually reported.
 
-The current implementation is a React and TypeScript web application with a Phase 5 backend foundation. The frontend uses React, Vite, React Router, and Context API, while goal sheets, check-ins, audit events, and reports are moving behind a Fastify, Prisma, and PostgreSQL API. Mock users remain available for local development while Microsoft Entra ID SSO is scaffolded for enterprise authentication.
+The current implementation uses React, Vite, React Router, and Context API backed by Fastify, Prisma, and PostgreSQL. The API persists the workflow, audit and amendment records, and scheduled reports. Microsoft Entra sign-in is implemented for provisioned users. Demo sign-in is available in development.
 
 ## 3. Problem Statement
 
@@ -53,7 +53,7 @@ AtomQuest solves this by creating a governed workflow for:
 - Prove the data model and workflow before backend implementation.
 - Support a polished hackathon demo with mock users and local persistence.
 
-### 4.3 Non-Goals for Current Prototype
+### 4.3 Non-Goals for the Original Hackathon Prototype
 
 - Production authentication.
 - Real database persistence.
@@ -84,7 +84,7 @@ AtomQuest solves this by creating a governed workflow for:
 | Phase 2 | Goal Creation, Validation, and Manager Approval | Enable goal sheet drafting, submission, manager review, return, approval, and lock | Implemented |
 | Phase 3 | Achievement Tracking, Quarterly Check-ins, and Scoring | Enable quarterly actuals, status updates, score calculation, weighted scoring, manager comments, and score overrides | Complete for prototype scope |
 | Phase 4 | Reporting, Analytics, and Governance | Add exports, richer dashboards, status filters, audit reports, compliance views, rollups, and summaries | Complete |
-| Phase 5 | Backend, Security, and Enterprise Authentication | Add APIs, database, server RBAC, audit logs, SSO, and deployment hardening | In progress |
+| Phase 5 | Backend, Security, and Enterprise Authentication | Add APIs, database, server RBAC, audit logs, SSO, and deployment hardening | Pilot implementation available. Hosted acceptance pending. |
 | Phase 6 | Integrations, Notifications, and Workflow Automation | Add HRIS sync, org hierarchy sync, reminders, email, Teams or Slack workflows | Planned |
 | Phase 7 | Intelligence, Scale, and Continuous Improvement | Add analytics, recommendations, risk signals, trend analysis, and scale readiness | Planned |
 
@@ -238,7 +238,7 @@ Acceptance criteria:
 - Managers can inspect submitted check-ins.
 - Manager comments persist with the selected quarter.
 - Scores appear consistently for valid actuals.
-- Prototype Phase 3 is complete. Remaining production gaps include check-in windows, late submission handling, trend indicators, and mandatory override justification validation.
+- The pilot enforces configured check-in windows and mandatory override justification, records late submissions, and locks employee edits after manager review. Cross-quarter trend indicators remain a Phase 7 item.
 
 ### 7.5 Phase 4 - Reporting, Analytics, and Governance
 
@@ -266,14 +266,14 @@ Implemented capabilities:
 - `AdminDashboard.tsx` provides Excel-compatible XLS export.
 - `AdminDashboard.tsx` provides printable PDF export.
 - `AdminDashboard.tsx` provides audit CSV export.
-- `DataProvider.tsx` reads audit events from the backend audit API.
-- `DataProvider.tsx` logs submit, edit, return, approve, check-in, check-in review, and export events.
+- The admin dashboard loads filtered goal sheets and audit events from the reports API.
+- The backend writes workflow and export audit events. PostgreSQL rejects edits and deletions of audit history.
 
 Acceptance criteria:
 
 - HR can identify missing submissions and pending manager approvals from status metrics and filters.
 - HR can export detailed goal, check-in, score, comment, and audit data.
-- Admins can inspect persistent local audit history for critical prototype workflow changes.
+- Admins can inspect persistent server-side audit history for critical workflow changes.
 - Leadership can inspect thrust-area alignment, compliance, manager summaries, department summaries, and weighted score rollups.
 - Phase 4 prototype scope is 100% complete. (Production immutability, scheduled exports, and backend governance are tracked in Phase 5).
 
@@ -309,11 +309,12 @@ Current implementation:
 - `backend/src/middleware/auth.ts` enforces JWT authentication and role checks.
 - Manager hierarchy authorization is enforced for manager review and check-in review services.
 - Mock-user login issues backend JWTs and upserts local development users into the database.
-- Microsoft Entra ID SSO routes are scaffolded through MSAL configuration.
+- Microsoft Entra ID sign-in uses authorization code with PKCE, and the callback matches provisioned tenant object IDs. Target tenant sign-in still needs acceptance testing.
 - Audit events are written server-side for submit, edit, return, approve, unlock, check-in, check-in review, and export actions.
 - Frontend auth and workflow data now call backend APIs instead of persisting goal workflow data only in browser localStorage.
 - `backend/.env.example` documents deployment environment variables.
-- `.github/workflows/ci.yml` runs Prisma validation, backend build, backend tests, frontend lint, and frontend build.
+- Committed migrations set up PostgreSQL and append-only history. CI provisions PostgreSQL and runs schema validation, builds, backend tests, frontend lint, and the browser workflow.
+- Admins configure cycles and quarter windows, publish optional goal templates, and archive an approved sheet before reopening it with a reason.
 
 Acceptance criteria:
 
@@ -418,8 +419,8 @@ Acceptance criteria:
 5. Admin reviews goal alignment by thrust area.
 6. Admin reviews check-in compliance by quarter.
 7. Admin exports current goal sheet data to CSV.
-8. Admin inspects persistent local audit activity.
-9. Future versions add filters, expanded exports, and persistent audit governance.
+8. Admin inspects filtered, server-side audit history.
+9. Admin configures cycles and templates or archives an approved baseline before reopening a sheet.
 
 ## 9. Data Model Requirements
 
@@ -552,6 +553,8 @@ Supported prototype actions:
 - Numeric and percentage goals can use optional baselines.
 - Numeric and percentage goals can be marked as lower-is-better.
 - Managers can enter override scores and override justifications during check-in review.
+- Named performance cycles can define one opening time and due time per quarter. A check-in submitted after the due time is accepted and marked late. Reviewing it locks employee edits.
+- Department or organization goal templates are optional. An administrator must give a reason to reopen an approved sheet. Reopening archives the previous goals, check-ins, and scores before the employee edits a new draft.
 
 ## 11. Technical Requirements
 
@@ -563,7 +566,7 @@ Supported prototype actions:
 - React Router 7.
 - Context API.
 - Backend API persistence for workflow data.
-- Browser localStorage only for frontend auth session state.
+- HttpOnly session cookie for restoration. The frontend holds access tokens in memory.
 - CSS and inline styles.
 
 ### 11.2 Current Commands
@@ -589,9 +592,9 @@ npm run preview
 
 ### 11.3 Production Technical Direction
 
-- Backend API with Node.js and Express or NestJS.
+- Fastify REST API on Node.js.
 - PostgreSQL database.
-- ORM and migrations with Prisma or TypeORM.
+- Prisma with committed migrations.
 - Microsoft Entra ID for SSO.
 - Server-side RBAC and manager hierarchy checks.
 - Immutable audit event table.
@@ -619,23 +622,17 @@ Current:
 - Excel-compatible XLS export.
 - Printable PDF export.
 - Audit CSV export.
-- Persistent local audit events for submit, edit, return, approve, check-in, check-in review, and export actions.
+- Server-side audit events for submit, edit, return, approve, amendment, check-in, check-in review, and export actions.
 
-Planned:
-
-- Backend-backed report queries.
-- Immutable server-side audit reporting.
-- Scheduled exports and role-protected report access.
-- HRIS-backed departments, hierarchy, and cycle management.
+The pilot includes filtered report queries, admin-only exports, scheduled CSV generation when configured, and append-only audit history. HRIS-backed departments and reporting hierarchy are Phase 6 work.
 
 ## 13. Security and Governance Requirements
 
-Current prototype:
+Current pilot implementation:
 
-- Role behavior is simulated in the frontend.
-- Data is stored in the browser.
-- No real password, token, or server-side enforcement exists.
-- Audit events are persisted through the backend audit event table. Production immutability and retention enforcement still require deployment hardening.
+- JWT-authenticated API requests check the active session and current role before enforcing employee, manager, and admin scope. Logout invalidates access immediately. Demo users are restricted to explicitly configured development environments.
+- PostgreSQL persists workflow data and server-side sessions. Role protections and resource ownership are checked on the API.
+- The database enforces append-only audit and amendment history. The production audit retention policy remains an HR decision.
 
 Production:
 
@@ -654,9 +651,9 @@ Prototype success:
 
 - Demo can complete employee, manager, and admin journeys.
 - Validation prevents incorrect submissions.
-- Goal approval and check-in flows persist locally.
+- Goal approval and check-in flows persist in PostgreSQL.
 - Phase 3 is complete for the prototype scope.
-- Phase 4 is complete with filters, summaries, rollups, persistent local audit, and CSV/Excel/PDF/audit exports.
+- Phase 4 is complete for the hackathon scope, with filtered reports, summaries, rollups, and CSV, Excel-compatible, printable PDF, and audit exports.
 - Documentation clearly communicates completed and future phases.
 
 Product success:
@@ -682,14 +679,14 @@ Assumptions:
 
 - Employees have one direct manager for the prototype.
 - One active goal sheet per employee is sufficient for the prototype.
-- LocalStorage is acceptable only for hackathon demonstration.
+- The original hackathon used browser storage. The pilot uses PostgreSQL and server-side sessions.
 - Current score calculation supports baseline, lower-is-better, weighted overall display, and manager overrides, but still needs production policy validation.
 - Admin dashboard is a complete Phase 4 prototype, but production HR reporting still requires backend-backed data governance.
 
 ## 16. Open Questions
 
-- Should goal cycles be annual, quarterly, project-based, or configurable?
-- Should manager score overrides require a justification before saving?
+- Which cycle naming, assignment, and check-in policies should HR use in the pilot? The application supports named cycles and configured windows.
+- Manager score overrides require a justification. HR still needs to agree on the scoring policy for the pilot.
 - Should weightage edits after approval require employee acknowledgement?
 - What exact server-side audit retention rules are mandatory for HR compliance?
 - Which HRIS or employee directory should become the source of truth?
@@ -707,12 +704,9 @@ Assumptions:
 
 ### Pilot Release
 
-- Add backend and database.
-- Add real authentication.
-- Add role enforcement.
-- Move audit events to immutable backend storage.
-- Move reports and exports to backend-backed reporting APIs.
-- Pilot with a small team.
+- Validate the implemented database migrations, Entra sign-in, access controls, append-only history, and report APIs in the target deployment.
+- Agree on HR policies for audit retention and amendments before provisioning the pilot team.
+- Pilot with a small team and verify the recovery procedure.
 
 ### Organization Release
 

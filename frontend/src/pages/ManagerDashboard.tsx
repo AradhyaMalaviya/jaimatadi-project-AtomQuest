@@ -56,7 +56,7 @@ const ManagerDashboard: React.FC = () => {
               return (
                 <li key={sheet.id} style={{ padding: '15px', border: '1px solid #ddd', marginBottom: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#fff' }}>
                   <div>
-                    <strong>{emp?.name}</strong> - Submitted on {sheet.submittedAt ? new Date(sheet.submittedAt).toLocaleDateString() : 'N/A'}
+                    <strong>{emp?.name}</strong> · {sheet.cycle} · Submitted on {sheet.submittedAt ? new Date(sheet.submittedAt).toLocaleDateString() : 'N/A'}
                   </div>
                   <button onClick={() => setSelectedSheet({ sheet, employeeName: emp?.name || 'Unknown', mode: 'REVIEW' })} style={{ padding: '5px 15px' }}>
                     Review
@@ -87,7 +87,7 @@ const ManagerDashboard: React.FC = () => {
                 const emp = teamMembers.find(t => t.id === sheet.employeeId);
                 return (
                   <tr key={sheet.id}>
-                    <td style={{ padding: '8px', border: '1px solid #ddd' }}>{emp?.name}</td>
+                    <td style={{ padding: '8px', border: '1px solid #ddd' }}>{emp?.name} · {sheet.cycle}</td>
                     <td style={{ padding: '8px', border: '1px solid #ddd' }}>
                       <span style={{ padding: '3px 8px', borderRadius: '12px', fontSize: '12px', backgroundColor: sheet.status === 'APPROVED' ? '#dcfce7' : '#fee2e2', color: sheet.status === 'APPROVED' ? '#166534' : '#991b1b' }}>
                         {sheet.status}

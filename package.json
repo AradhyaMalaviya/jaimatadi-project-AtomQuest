@@ -2,16 +2,19 @@
   "name": "atomquest-root",
   "version": "1.0.0",
   "private": true,
+  "engines": { "node": "^22.13.0 || ^24.0.0 || >=26.0.0" },
   "scripts": {
-    "dev": "npm run dev --prefix frontend",
-    "dev:frontend": "npm run dev --prefix frontend",
-    "dev:backend": "npm run dev --prefix backend",
-    "build": "npm run build --prefix backend && npm run build --prefix frontend",
-    "lint": "npm run lint --prefix frontend",
-    "test": "npm test --prefix backend",
-    "prisma:validate": "npm run prisma:validate --prefix backend",
-    "db:push": "npm run db:push --prefix backend",
-    "db:seed": "npm run db:seed --prefix backend",
-    "install": "npm install --prefix frontend && npm install --prefix backend"
+    "dev": "npm run dev:frontend",
+    "dev:frontend": "cd frontend && npm run dev",
+    "dev:backend": "cd backend && npm run dev",
+    "build": "cd backend && npm run build && cd ../frontend && npm run build",
+    "lint": "cd frontend && npm run lint",
+    "test": "cd backend && npm test",
+    "test:browser": "cd frontend && npm run test:browser",
+    "prisma:validate": "cd backend && npm run prisma:validate",
+    "db:migrate": "cd backend && npm run db:migrate",
+    "db:push": "cd backend && npm run db:push",
+    "db:seed": "cd backend && npm run db:seed",
+    "install": "cd frontend && npm ci && cd ../backend && npm ci"
   }
 }

@@ -1,8 +1,9 @@
 import { prisma } from '../db/client';
+import { Prisma } from '@prisma/client';
 
 export const auditService = {
-  async logEvent(action: string, actorId: string, targetId?: string, details?: any) {
-    return prisma.auditEvent.create({
+  async logEvent(action: string, actorId: string, targetId?: string, details?: Prisma.InputJsonValue, db = prisma as Prisma.TransactionClient) {
+    return db.auditEvent.create({
       data: {
         action,
         actorId,

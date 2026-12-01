@@ -1,4 +1,6 @@
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import PilotSettings from '../components/PilotSettings';
+import ScheduledReports from '../components/ScheduledReports';
 import { useAuth } from '../hooks/useAuth';
 import { useData } from '../hooks/useData';
 import { api } from '../services/api';
@@ -7,7 +9,6 @@ import type { AuditEvent, GoalSheet, GoalSheetStatus, Quarter, User } from '../t
 import { calculateScore } from '../utils/scoreCalculator';
 
 const QUARTERS: Quarter[] = ['Q1', 'Q2', 'Q3', 'Q4'];
-const DEFAULT_CYCLE = '2026 Annual';
 const STATUS_OPTIONS: Array<'ALL' | GoalSheetStatus> = ['ALL', 'DRAFT', 'SUBMITTED', 'APPROVED', 'RETURNED'];
 const AUDIT_ACTION_OPTIONS: Array<'ALL' | AuditEvent['action']> = [
   'ALL',
@@ -65,11 +66,6 @@ const formatDate = (value?: string) => {
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
 };
 
-const csvEscape = (value: unknown) => {
-  const text = value === undefined || value === null ? '' : String(value);
-  return `"${text.replace(/"/g, '""')}"`;
-};
-
 const htmlEscape = (value: unknown) => {
   const text = value === undefined || value === null ? '' : String(value);
   return text
@@ -80,20 +76,21 @@ const htmlEscape = (value: unknown) => {
     .replace(/'/g, '&#39;');
 };
 
-const rowsToCsv = (headers: string[], rows: ReportRow[]) => {
-  return [
-    headers.map(csvEscape).join(','),
-    ...rows.map((row) => headers.map((header) => csvEscape(row[header])).join(',')),
-  ].join('\n');
-};
+const escapeSpreadsheetCell = (value: unknown) =>
+  typeof value === 'string' && value !== '-' && (/^[=+@-]/.test(value.trimStart()) || /^[\t\r\n]/.test(value))
+    ? "'" + value
+    : value;
 
-const rowsToHtmlTable = (headers: string[], rows: ReportRow[]) => `
+const rowsToHtmlTable = (headers: string[], rows: ReportRow[], spreadsheet = false) => `
   <table>
     <thead>
       <tr>${headers.map((header) => `<th>${htmlEscape(header)}</th>`).join('')}</tr>
     </thead>
     <tbody>
-      ${rows.map((row) => `<tr>${headers.map((header) => `<td>${htmlEscape(row[header])}</td>`).join('')}</tr>`).join('')}
+      ${rows.map(row => `<tr>${headers.map(header => {
+        const value = row[header];
+        return `<td>${htmlEscape(spreadsheet ? escapeSpreadsheetCell(value) : value)}</td>`;
+      }).join('')}</tr>`).join('')}
     </tbody>
   </table>
 `;
@@ -131,8 +128,8 @@ const average = (values: number[]) => {
 };
 
 const AdminDashboard: React.FC = () => {
-  const { currentUser, users } = useAuth();
-  const { goalSheets, auditEvents, logAuditEvent } = useData();
+  const { users } = useAuth();
+  const { goalSheets, cycles: configuredCycles } = useData();
   const [managerFilter, setManagerFilter] = useState('ALL');
   const [departmentFilter, setDepartmentFilter] = useState('ALL');
   const [employeeFilter, setEmployeeFilter] = useState('ALL');
@@ -141,37 +138,43 @@ const AdminDashboard: React.FC = () => {
   const [quarterFilter, setQuarterFilter] = useState<'ALL' | Quarter>('ALL');
   const [thrustAreaFilter, setThrustAreaFilter] = useState('ALL');
   const [auditActionFilter, setAuditActionFilter] = useState<'ALL' | AuditEvent['action']>('ALL');
+  const [exportError, setExportError] = useState('');
+  const [reportVersion, setReportVersion] = useState(0);
+  const [report, setReport] = useState<{
+    filters: object;
+    data?: Awaited<ReturnType<typeof api.getReportData>>;
+    error?: string;
+  }>();
+  const filters = useMemo(() => ({
+    managerId: managerFilter, department: departmentFilter, employeeId: employeeFilter,
+    cycle: cycleFilter, status: statusFilter, quarter: quarterFilter,
+    thrustArea: thrustAreaFilter, auditAction: auditActionFilter,
+  }), [managerFilter, departmentFilter, employeeFilter, cycleFilter, statusFilter, quarterFilter, thrustAreaFilter, auditActionFilter]);
+
+  useEffect(() => {
+    let active = true;
+    void api.getReportData(filters).then(data => {
+      if (active) setReport({ filters, data });
+    }).catch(error => {
+      if (active) setReport({ filters, error: error instanceof Error ? error.message : 'Unable to load report.' });
+    });
+    return () => { active = false; };
+  }, [filters, goalSheets, reportVersion]);
+  const selectedReport = report?.filters === filters ? report : undefined;
 
   const userById = useMemo(() => new Map(users.map((user) => [user.id, user])), [users]);
   const employees = users.filter((user) => user.role === 'EMPLOYEE');
   const managers = users.filter((user) => user.role === 'MANAGER');
   const departments = Array.from(new Set(users.map((user) => user.department).filter(Boolean))) as string[];
-  const cycles = Array.from(new Set(goalSheets.map((sheet) => sheet.cycle || DEFAULT_CYCLE)));
+  const cycles = configuredCycles.map(cycle => cycle.name);
 
   const getUserName = useCallback((userId?: string) => userId ? userById.get(userId)?.name || userId : '-', [userById]);
   const getEmployee = useCallback((employeeId: string) => userById.get(employeeId), [userById]);
   const getManager = useCallback((employee?: User) => employee?.managerId ? userById.get(employee.managerId) : undefined, [userById]);
 
-  const filteredSheets = useMemo(() => {
-    return goalSheets.filter((sheet) => {
-      const employee = userById.get(sheet.employeeId);
-      const manager = getManager(employee);
-
-      if (managerFilter !== 'ALL' && employee?.managerId !== managerFilter) return false;
-      if (departmentFilter !== 'ALL' && employee?.department !== departmentFilter) return false;
-      if (employeeFilter !== 'ALL' && sheet.employeeId !== employeeFilter) return false;
-      if (cycleFilter !== 'ALL' && (sheet.cycle || DEFAULT_CYCLE) !== cycleFilter) return false;
-      if (statusFilter !== 'ALL' && sheet.status !== statusFilter) return false;
-      if (thrustAreaFilter !== 'ALL' && !sheet.goals.some((goal) => goal.thrustArea === thrustAreaFilter)) return false;
-      if (quarterFilter !== 'ALL' && !sheet.checkIns?.some((checkIn) => checkIn.quarter === quarterFilter && checkIn.isSubmitted)) return false;
-      if (managerFilter !== 'ALL' && manager?.id !== managerFilter) return false;
-
-      return true;
-    });
-  }, [cycleFilter, departmentFilter, employeeFilter, getManager, goalSheets, managerFilter, quarterFilter, statusFilter, thrustAreaFilter, userById]);
+  const filteredSheets = useMemo(() => selectedReport?.data?.sheets ?? [], [selectedReport]);
 
   const filteredApprovedSheets = filteredSheets.filter((sheet) => sheet.status === 'APPROVED');
-  const filteredSheetIds = useMemo(() => new Set(filteredSheets.map((sheet) => sheet.id)), [filteredSheets]);
 
   const selectedQuarters = useMemo(() => quarterFilter === 'ALL' ? QUARTERS : [quarterFilter], [quarterFilter]);
 
@@ -198,7 +201,7 @@ const AdminDashboard: React.FC = () => {
             Department: employee?.department || '-',
             Manager: manager?.name || '-',
             'Manager ID': manager?.id || '-',
-            Cycle: sheet.cycle || DEFAULT_CYCLE,
+            Cycle: sheet.cycle,
             'Sheet ID': sheet.id,
             'Sheet Status': sheet.status,
             'Submitted At': formatDate(sheet.submittedAt),
@@ -338,13 +341,7 @@ const AdminDashboard: React.FC = () => {
   const averageWeightedScore = average(scoreRecords.map((record) => record.score));
   const submittedSheetsCount = filteredSheets.filter((sheet) => sheet.status !== 'DRAFT').length;
 
-  const filteredAuditEvents = useMemo(() => {
-    return auditEvents.filter((event) => {
-      if (auditActionFilter !== 'ALL' && event.action !== auditActionFilter) return false;
-      if (event.targetId === 'REPORT') return true;
-      return filteredSheetIds.has(event.targetId);
-    });
-  }, [auditActionFilter, auditEvents, filteredSheetIds]);
+  const filteredAuditEvents = selectedReport?.data?.audit ?? [];
 
   const auditRows = filteredAuditEvents.map((event) => ({
     Timestamp: formatDate(event.timestamp),
@@ -354,47 +351,31 @@ const AdminDashboard: React.FC = () => {
     Details: event.details,
   }));
 
-  const logExport = (details: string) => {
-    logAuditEvent({
-      action: 'EXPORT',
-      actorId: currentUser?.id || 'admin',
-      targetId: 'REPORT',
-      details,
-    });
-  };
-
-  const handleExportDetailedCSV = async () => {
+  const runExport = async (operation: () => Promise<void>) => {
+    setExportError('');
     try {
-      await api.downloadExport('goals', `atomquest-detailed-report-${new Date().toISOString().split('T')[0]}.csv`);
-      logExport('Admin exported detailed Phase 4 report as CSV via backend.');
-    } catch (e) {
-      console.error(e);
-      alert('Failed to export detailed report from backend.');
+      await operation();
+      setReportVersion(previous => previous + 1);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : 'Unable to export the report.');
     }
   };
 
-  const handleExportExcel = () => {
+  const handleExportDetailedCSV = () => runExport(() => api.downloadExport('goals', 'atomquest-detailed-report.csv', filters));
+  const handleExportAuditCSV = () => runExport(() => api.downloadExport('audit', 'atomquest-audit-report.csv', filters));
+
+  const handleExportExcel = () => runExport(async () => {
+    await api.recordExport('xls', filters);
     const html = `
       <html>
         <head><meta charset="utf-8" /></head>
-        <body>${rowsToHtmlTable(DETAIL_HEADERS, detailedRows)}</body>
+        <body>${rowsToHtmlTable(DETAIL_HEADERS, detailedRows, true)}</body>
       </html>
     `;
     downloadFile('atomquest-detailed-report.xls', html, 'application/vnd.ms-excel;charset=utf-8;');
-    logExport('Admin exported detailed Phase 4 report as Excel-compatible XLS.');
-  };
+  });
 
-  const handleExportAuditCSV = async () => {
-    try {
-      await api.downloadExport('audit', `atomquest-audit-report-${new Date().toISOString().split('T')[0]}.csv`);
-      logExport('Admin exported persistent audit report as CSV via backend.');
-    } catch (e) {
-      console.error(e);
-      alert('Failed to export audit report from backend.');
-    }
-  };
-
-  const handleExportPDF = () => {
+  const handleExportPDF = () => runExport(async () => {
     const summaryRows: ReportRow[] = [
       { Metric: 'Visible Employees', Value: employees.filter((employee) => departmentFilter === 'ALL' || employee.department === departmentFilter).length },
       { Metric: 'Submitted Goal Sheets', Value: submittedSheetsCount },
@@ -405,7 +386,13 @@ const AdminDashboard: React.FC = () => {
       { Metric: 'Average Weighted Score', Value: formatPercent(averageWeightedScore) },
     ];
     const printable = window.open('', '_blank');
-    if (!printable) return;
+    if (!printable) throw new Error('Allow pop-ups to open the printable report.');
+    try {
+      await api.recordExport('pdf', filters);
+    } catch (error) {
+      printable.close();
+      throw error;
+    }
     printable.document.write(`
       <html>
         <head>
@@ -432,8 +419,7 @@ const AdminDashboard: React.FC = () => {
       </html>
     `);
     printable.document.close();
-    logExport('Admin opened printable Phase 4 report for PDF export.');
-  };
+  });
 
   const resetFilters = () => {
     setManagerFilter('ALL');
@@ -494,11 +480,16 @@ const AdminDashboard: React.FC = () => {
         </div>
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
           <button onClick={handleExportDetailedCSV} style={buttonStyle}>Export CSV</button>
-          <button onClick={handleExportExcel} style={buttonStyle}>Export Excel</button>
-          <button onClick={handleExportPDF} style={buttonStyle}>Export PDF</button>
+          <button onClick={handleExportExcel} disabled={!selectedReport?.data} style={buttonStyle}>Export Excel</button>
+          <button onClick={handleExportPDF} disabled={!selectedReport?.data} style={buttonStyle}>Export PDF</button>
           <button onClick={handleExportAuditCSV} style={buttonStyle}>Audit CSV</button>
         </div>
       </div>
+      <PilotSettings sheets={goalSheets} users={users} />
+      <ScheduledReports />
+      {exportError && <p role="alert">{exportError}</p>}
+      {selectedReport?.error && <p role="alert">{selectedReport.error}</p>}
+      {!selectedReport && <p role="status">Loading report…</p>}
 
       <section style={{ marginTop: '20px', padding: '16px', border: '1px solid #d9e2ec', borderRadius: '8px', backgroundColor: '#f8fafc' }}>
         <h3>Report Filters</h3>

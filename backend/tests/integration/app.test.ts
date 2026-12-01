@@ -2,7 +2,9 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import supertest from 'supertest';
 import { buildApp } from '../../src/app';
 import { FastifyInstance } from 'fastify';
-import { generateTokens } from '../../src/services/authService';
+import { randomUUID } from 'node:crypto';
+import { prisma } from '../../src/db/client';
+import { hashSessionToken, issueAccessToken } from '../../src/services/authService';
 
 let app: FastifyInstance;
 
@@ -13,6 +15,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await app.close();
+  await prisma.$disconnect();
 });
 
 describe('Health Routes', () => {
@@ -25,8 +28,12 @@ describe('Health Routes', () => {
 
 describe('GoalSheet Validation', () => {
   it('POST /api/goal-sheets/draft/:cycle should validate min weightage', async () => {
-    // Generate valid admin token to bypass auth middleware
-    const { accessToken } = generateTokens({ id: 'test-admin', role: 'ADMIN' });
+    const id = 'validation-' + randomUUID();
+    const user = await prisma.user.create({ data: { id, name: 'Validation User', email: id + '@example.test' } });
+    const session = await prisma.authSession.create({
+      data: { tokenHash: hashSessionToken(randomUUID()), userId: user.id, expiresAt: new Date(Date.now() + 60_000) },
+    });
+    const accessToken = issueAccessToken(session);
     
     const response = await supertest(app.server)
       .post('/api/goal-sheets/draft/2024')

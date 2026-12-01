@@ -1,14 +1,14 @@
 import { FastifyInstance, FastifyPluginOptions } from 'fastify';
 import { authMiddleware, requireRole } from '../middleware/auth';
 import { checkInService } from '../services/checkInService';
-import { CheckInDto, CheckInReviewDto } from '../types';
+import { CheckInDto, CheckInReviewDto, UserContext } from '../types';
 import { CheckInReviewSchema, CheckInSchema } from '../validators';
 
 export default async function checkInRoutes(fastify: FastifyInstance, options: FastifyPluginOptions) {
   fastify.addHook('preHandler', authMiddleware);
 
   // Submit check-in
-  fastify.post('/:sheetId/submit', async (request, reply) => {
+  fastify.post('/:sheetId/submit', { preHandler: [requireRole(['EMPLOYEE'])] }, async (request, reply) => {
     const { userId } = (request as any).user;
     const { sheetId } = request.params as { sheetId: string };
 
@@ -38,7 +38,7 @@ export default async function checkInRoutes(fastify: FastifyInstance, options: F
   // Get scores for a check-in
   fastify.get('/:checkInId/scores', async (request) => {
     const { checkInId } = request.params as { checkInId: string };
-    const scores = await checkInService.getCalculatedScores(checkInId);
+    const scores = await checkInService.getCalculatedScores(checkInId, (request as any).user as UserContext);
     return { success: true, data: scores };
   });
 }

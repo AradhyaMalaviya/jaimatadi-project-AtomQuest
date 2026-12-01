@@ -1,154 +1,166 @@
-import { FastifyInstance, FastifyPluginOptions } from 'fastify';
-import { MOCK_USERS } from '../config/mockUsers';
-import { generateTokens } from '../services/authService';
-import { ConfidentialClientApplication, Configuration } from '@azure/msal-node';
+import { createHash, randomBytes } from 'node:crypto';
+import { ConfidentialClientApplication, ResponseMode } from '@azure/msal-node';
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { z } from 'zod';
 import { env } from '../config/env';
+import { MOCK_USERS } from '../config/mockUsers';
 import { prisma } from '../db/client';
-import { Role } from '@prisma/client';
+import { hashSessionToken, issueAccessToken, sessionSeconds } from '../services/authService';
+import { ensureMockUsers, userProfile } from '../services/userService';
 
-const msalConfig: Configuration = {
-  auth: {
-    clientId: env.AZURE_CLIENT_ID || 'placeholder-client-id',
-    authority: `https://login.microsoftonline.com/${env.AZURE_TENANT_ID || 'placeholder-tenant-id'}`,
-    clientSecret: env.AZURE_CLIENT_SECRET || 'placeholder-client-secret',
-  },
-};
+const mockEnabled = env.NODE_ENV === 'development';
+const tenant = env.AZURE_TENANT_ID?.toLowerCase();
+const redirectUri = env.AZURE_REDIRECT_URI;
+const ssoClient = env.AZURE_CLIENT_ID && tenant && env.AZURE_CLIENT_SECRET && redirectUri
+  ? new ConfidentialClientApplication({
+    auth: {
+      clientId: env.AZURE_CLIENT_ID,
+      authority: 'https://login.microsoftonline.com/' + tenant,
+      clientSecret: env.AZURE_CLIENT_SECRET,
+    },
+  })
+  : null;
+const frontendOrigin = env.ALLOWED_ORIGINS[0];
+const authCookies = { httpOnly: true, secure: env.NODE_ENV === 'production', sameSite: 'lax' as const };
+const refreshCookie = { ...authCookies, path: '/api/auth' };
+const flowCookie = { ...authCookies, path: '/api/auth/callback/sso', signed: true };
+const flowSchema = z.object({ state: z.string(), verifier: z.string(), nonce: z.string() });
+const callbackSchema = z.object({ code: z.string().min(1), state: z.string().min(1) });
+const claimsSchema = z.object({ tid: z.string().uuid(), oid: z.string().uuid(), nonce: z.string() });
 
-const cca = new ConfidentialClientApplication(msalConfig);
-
-const getManagerDepth = (userId: string): number => {
-  const user = MOCK_USERS.find((mockUser) => mockUser.id === userId);
-  if (!user?.managerId) return 0;
-  return 1 + getManagerDepth(user.managerId);
-};
-
-const ensureMockUsers = async () => {
-  const orderedUsers = [...MOCK_USERS].sort((a, b) => getManagerDepth(a.id) - getManagerDepth(b.id));
-
-  for (const user of orderedUsers) {
-    await prisma.user.upsert({
-      where: { id: user.id },
-      update: {
-        name: user.name,
-        email: user.email,
-        role: user.role as Role,
-        department: user.department,
-        managerId: user.managerId,
-      },
-      create: {
-        id: user.id,
-        name: user.name,
-        email: user.email,
-        role: user.role as Role,
-        department: user.department,
-        managerId: user.managerId,
+const sendSession = async (reply: FastifyReply, userId: string, previousToken?: string) => {
+  const token = randomBytes(32).toString('base64url');
+  const now = new Date();
+  const session = await prisma.$transaction(async tx => {
+    await tx.authSession.deleteMany({
+      where: {
+        OR: [
+          { userId, expiresAt: { lte: now } },
+          ...(previousToken ? [{ tokenHash: hashSessionToken(previousToken) }] : []),
+        ],
       },
     });
-  }
+    return tx.authSession.create({ data: {
+      tokenHash: hashSessionToken(token),
+      expiresAt: new Date(now.getTime() + sessionSeconds * 1000),
+      userId,
+    } });
+  });
+  reply.setCookie('atomquest_session', token, { ...refreshCookie, maxAge: sessionSeconds });
+  return issueAccessToken(session);
 };
 
-export default async function authRoutes(fastify: FastifyInstance, options: FastifyPluginOptions) {
-  // Get available mock users (Keep for local dev fallback)
-  fastify.get('/users', async () => {
-    return { success: true, data: MOCK_USERS };
+export default async function authRoutes(fastify: FastifyInstance) {
+  fastify.addHook('onRequest', async (_request, reply) => {
+    reply.header('Cache-Control', 'no-store');
+    reply.header('Referrer-Policy', 'no-referrer');
   });
 
-  // MSAL SSO Login Initiation
+  fastify.get('/options', async () => ({
+    success: true,
+    data: { ssoEnabled: !!ssoClient, mockUsers: mockEnabled ? MOCK_USERS : [] },
+  }));
+
+  fastify.get('/users', async () => ({ success: true, data: mockEnabled ? MOCK_USERS : [] }));
+
   fastify.get('/login/sso', async (request, reply) => {
-    const authCodeUrlParameters = {
-      scopes: ['user.read'],
-      redirectUri: env.AZURE_REDIRECT_URI || 'http://localhost:3001/api/auth/callback/sso',
+    if (!ssoClient || !redirectUri) return reply.code(404).send({ success: false, message: 'SSO is unavailable' });
+    const flow = {
+      state: randomBytes(32).toString('base64url'),
+      verifier: randomBytes(32).toString('base64url'),
+      nonce: randomBytes(32).toString('base64url'),
     };
-
     try {
-      const response = await cca.getAuthCodeUrl(authCodeUrlParameters);
-      return reply.redirect(response);
-    } catch (error) {
-      request.log.error(error);
-      return reply.status(500).send({ success: false, message: 'Failed to initiate SSO login' });
-    }
-  });
-
-  // MSAL SSO Callback
-  fastify.get('/callback/sso', async (request, reply) => {
-    const tokenRequest = {
-      code: (request.query as any).code,
-      scopes: ['user.read'],
-      redirectUri: env.AZURE_REDIRECT_URI || 'http://localhost:3001/api/auth/callback/sso',
-    };
-
-    try {
-      const response = await cca.acquireTokenByCode(tokenRequest);
-      
-      if (!response || !response.account || !response.account.username) {
-        return reply.status(401).send({ success: false, message: 'SSO Login failed' });
-      }
-
-      const email = response.account.username;
-      
-      // Upsert user in the database
-      let user = await prisma.user.findUnique({ where: { email } });
-      if (!user) {
-        user = await prisma.user.create({
-          data: {
-            name: response.account.name || email.split('@')[0],
-            email,
-            role: Role.EMPLOYEE, // default role
-          }
-        });
-      }
-
-      const { accessToken, refreshToken } = generateTokens({ id: user.id, role: user.role });
-
-      reply.setCookie('refreshToken', refreshToken, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        path: '/',
-        maxAge: 7 * 24 * 60 * 60, // 7 days
+      const url = await ssoClient.getAuthCodeUrl({
+        scopes: [],
+        redirectUri,
+        responseMode: ResponseMode.QUERY,
+        state: flow.state,
+        nonce: flow.nonce,
+        codeChallenge: createHash('sha256').update(flow.verifier).digest('base64url'),
+        codeChallengeMethod: 'S256',
       });
-
-      // Redirect back to frontend
-      return reply.redirect(`${env.ALLOWED_ORIGINS.split(',')[0]}/login?token=${accessToken}`);
-    } catch (error) {
-      request.log.error(error);
-      return reply.status(500).send({ success: false, message: 'SSO Authentication failed' });
+      reply.setCookie('atomquest_sso', Buffer.from(JSON.stringify(flow)).toString('base64url'), {
+        ...flowCookie,
+        maxAge: 600,
+      });
+      return reply.redirect(url);
+    } catch {
+      request.log.warn('Entra sign-in initiation failed');
+      return reply.redirect(frontendOrigin + '/?signin=failed');
     }
   });
 
-  // Mock login (Fallback)
+  fastify.get('/callback/sso', async (request, reply) => {
+    if (!ssoClient || !redirectUri) return reply.code(404).send({ success: false, message: 'SSO is unavailable' });
+    const failure = () => reply.redirect(frontendOrigin + '/?signin=failed');
+    const query = callbackSchema.safeParse(request.query);
+    const cookie = request.unsignCookie(request.cookies.atomquest_sso ?? '');
+    reply.clearCookie('atomquest_sso', flowCookie);
+    if (!query.success || !cookie.valid || !cookie.value) return failure();
+
+    try {
+      const flow = flowSchema.parse(JSON.parse(Buffer.from(cookie.value, 'base64url').toString('utf8')));
+      if (query.data.state !== flow.state) return failure();
+      const response = await ssoClient.acquireTokenByCode({
+        code: query.data.code,
+        scopes: [],
+        redirectUri,
+        codeVerifier: flow.verifier,
+      });
+      const claims = claimsSchema.safeParse(response?.idTokenClaims);
+      if (!claims.success || claims.data.tid.toLowerCase() !== tenant || claims.data.nonce !== flow.nonce) return failure();
+
+      const user = await prisma.user.findUnique({
+        where: { entraObjectId: claims.data.oid.toLowerCase() },
+        select: userProfile,
+      });
+      if (!user) return failure();
+
+      await sendSession(reply, user.id, request.cookies.atomquest_session);
+      return reply.redirect(frontendOrigin + '/dashboard');
+    } catch {
+      request.log.warn('Entra sign-in callback failed');
+      return failure();
+    }
+  });
+
   fastify.post('/login', async (request, reply) => {
-    const { userId } = request.body as { userId: string };
-    await ensureMockUsers();
-
-    const user = await prisma.user.findUnique({ where: { id: userId } });
-
-    if (!user) {
-      return reply.status(401).send({ success: false, message: 'User not found' });
+    if (!mockEnabled) return reply.code(404).send({ success: false, message: 'Mock login is unavailable' });
+    const login = z.object({ userId: z.string() }).safeParse(request.body);
+    if (!login.success || !MOCK_USERS.some(user => user.id === login.data.userId)) {
+      return reply.code(401).send({ success: false, message: 'Demo user not found' });
     }
 
-    const { accessToken, refreshToken } = generateTokens(user);
-
-    reply.setCookie('refreshToken', refreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      path: '/',
-      maxAge: 7 * 24 * 60 * 60, // 7 days
-    });
-
-    return {
-      success: true,
-      data: {
-        user,
-        accessToken,
-      },
-    };
+    await ensureMockUsers();
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: login.data.userId }, select: userProfile });
+    const accessToken = await sendSession(reply, user.id, request.cookies.atomquest_session);
+    return { success: true, data: { user, accessToken } };
   });
 
-  // Logout
+  fastify.post('/refresh', async (request, reply) => {
+    if (request.headers.origin && !env.ALLOWED_ORIGINS.includes(request.headers.origin)) {
+      return reply.code(403).send({ success: false, message: 'Origin is not allowed' });
+    }
+    const token = request.cookies.atomquest_session;
+    const session = token && await prisma.authSession.findUnique({
+      where: { tokenHash: hashSessionToken(token) },
+      include: { user: { select: userProfile } },
+    });
+    if (!session || session.expiresAt <= new Date()) {
+      reply.clearCookie('atomquest_session', refreshCookie);
+      return reply.code(401).send({ success: false, message: 'Session expired' });
+    }
+    return { success: true, data: { user: session.user, accessToken: issueAccessToken(session) } };
+  });
+
   fastify.post('/logout', async (request, reply) => {
-    reply.clearCookie('refreshToken', { path: '/' });
+    if (request.headers.origin && !env.ALLOWED_ORIGINS.includes(request.headers.origin)) {
+      return reply.code(403).send({ success: false, message: 'Origin is not allowed' });
+    }
+    const token = request.cookies.atomquest_session;
+    if (token) await prisma.authSession.deleteMany({ where: { tokenHash: hashSessionToken(token) } });
+    reply.clearCookie('atomquest_session', refreshCookie);
     return { success: true };
   });
 }

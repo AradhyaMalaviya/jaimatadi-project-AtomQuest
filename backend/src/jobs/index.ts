@@ -1,26 +1,32 @@
+import { Prisma } from '@prisma/client';
+import type { FastifyBaseLogger } from 'fastify';
 import cron from 'node-cron';
-import { reportService } from '../services/reportService';
-import fs from 'fs';
-import path from 'path';
+import { env } from '../config/env';
+import { prisma } from '../db/client';
+import { buildReportCsv, scheduledReportCutoff } from '../services/reportExport';
 
-export const initJobs = () => {
-  // Scheduled export every day at midnight
-  cron.schedule('0 0 * * *', async () => {
-    console.log('⏰ Running scheduled export job...');
+export function initJobs(log: FastifyBaseLogger) {
+  const schedule = env.REPORT_EXPORT_CRON;
+  if (!schedule || env.NODE_ENV === 'test') return;
+  if (!cron.validate(schedule) || schedule.split(/\s+/).length !== 5) {
+    throw new Error('REPORT_EXPORT_CRON must be a five-field cron schedule');
+  }
+  const job = cron.schedule(schedule, async () => {
+    const period = new Date(Math.floor(Date.now() / 60_000) * 60_000);
     try {
-      const stats = await reportService.getDashboardStats();
-      const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const logMessage = `${timestamp}: Total Employees: ${stats.totalEmployees}, Approved: ${stats.approvedSheets}\n`;
-      
-      const exportsDir = path.join(process.cwd(), 'exports');
-      if (!fs.existsSync(exportsDir)) {
-        fs.mkdirSync(exportsDir);
-      }
-      
-      fs.appendFileSync(path.join(exportsDir, 'daily-summary.log'), logMessage);
-      console.log('✅ Daily summary exported.');
+      await prisma.$transaction(async tx => {
+        // The transaction lock keeps API replicas from generating the same report concurrently.
+        const [lock] = await tx.$queryRaw<{ acquired: boolean }[]>`SELECT pg_try_advisory_xact_lock(3190417) AS acquired`;
+        if (!lock.acquired || await tx.scheduledReport.findUnique({ where: { period }, select: { period: true } })) return;
+        const filename = 'atomquest-goals-' + period.toISOString().replace(/[:.]/g, '-') + '.csv';
+        const content = await buildReportCsv('goals', {}, tx);
+        await tx.scheduledReport.create({ data: { period, filename, content } });
+        const cutoff = scheduledReportCutoff(period.getTime());
+        await tx.scheduledReport.deleteMany({ where: { period: { lt: cutoff } } });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60_000 });
     } catch (error) {
-      console.error('❌ Scheduled export failed:', error);
+      log.error({ err: error }, 'Scheduled report generation failed');
     }
-  });
-};
+  }, { timezone: 'UTC' });
+  return job;
+}

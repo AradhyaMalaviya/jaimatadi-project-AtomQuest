@@ -6,6 +6,8 @@ export interface AuthContextType {
   login: (userId: string) => Promise<void>;
   logout: () => Promise<void>;
   users: User[];
+  mockUsers: User[];
+  ssoEnabled: boolean;
   isLoading: boolean;
 }
 

@@ -7,9 +7,11 @@ vi.mock('../../src/db/client', () => ({
   prisma: {
     goalSheet: {
       findUnique: vi.fn(),
+      findUniqueOrThrow: vi.fn(),
       update: vi.fn(),
       create: vi.fn(),
     },
+    $queryRaw: vi.fn(),
     goal: {
       deleteMany: vi.fn(),
       createMany: vi.fn(),
@@ -39,13 +41,15 @@ describe('GoalSheetService', () => {
     });
 
     it('should throw if weightage is not exactly 100%', async () => {
-      vi.mocked(prisma.goalSheet.findUnique).mockResolvedValue({
+      const invalidSheet = {
         id: 'sheet1',
         employeeId: 'emp1',
         cycle: '2024',
         status: 'DRAFT',
         goals: [{ id: 'g1', weightage: 50, title: 'Goal 1', target: 'Target 1' }],
-      } as any);
+      } as any;
+      vi.mocked(prisma.goalSheet.findUnique).mockResolvedValue(invalidSheet);
+      vi.mocked(prisma.goalSheet.findUniqueOrThrow).mockResolvedValue(invalidSheet);
 
       await expect(goalSheetService.submitForApproval('emp1', '2024')).rejects.toThrow('Total weightage must equal exactly 100%');
     });
@@ -63,6 +67,7 @@ describe('GoalSheetService', () => {
       };
       
       vi.mocked(prisma.goalSheet.findUnique).mockResolvedValue(validSheet as any);
+      vi.mocked(prisma.goalSheet.findUniqueOrThrow).mockResolvedValue(validSheet as any);
       vi.mocked(prisma.goalSheet.update).mockResolvedValue({ ...validSheet, status: 'SUBMITTED' } as any);
 
       const result = await goalSheetService.submitForApproval('emp1', '2024');

@@ -1,20 +1,30 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { useAuth } from '../hooks/useAuth';
 import { useData } from '../hooks/useData';
 import GoalForm from '../components/GoalForm';
 import EmployeeCheckIn from '../components/EmployeeCheckIn';
+import AmendmentHistory from '../components/AmendmentHistory';
 
 const EmployeeDashboard: React.FC = () => {
   const { currentUser } = useAuth();
-  const { getGoalSheetByEmployee } = useData();
+  const { getGoalSheetByEmployee, cycles } = useData();
+  const [selectedCycle, setSelectedCycle] = useState('');
 
   if (!currentUser) return null;
 
-  const existingSheet = getGoalSheetByEmployee(currentUser.id);
+  const activeCycle = cycles.find(cycle => cycle.name === selectedCycle) || cycles[0];
+  if (!activeCycle) return <p role="status">No performance cycles are currently available.</p>;
+  const existingSheet = getGoalSheetByEmployee(currentUser.id, activeCycle.name);
 
   return (
     <div>
       <h2>Employee Dashboard</h2>
+      <label>Performance cycle{' '}
+        <select value={activeCycle.name} onChange={event => setSelectedCycle(event.target.value)}>
+          {cycles.map(cycle => <option key={cycle.name}>{cycle.name}</option>)}
+        </select>
+      </label>
+      {existingSheet && <AmendmentHistory key={existingSheet.id} sheetId={existingSheet.id} />}
       
       {existingSheet && existingSheet.status !== 'DRAFT' && existingSheet.status !== 'RETURNED' ? (
         <div style={{ backgroundColor: '#f0f8ff', padding: '15px', borderRadius: '5px', marginBottom: '20px' }}>
@@ -46,7 +56,7 @@ const EmployeeDashboard: React.FC = () => {
           </table>
 
           {existingSheet.status === 'APPROVED' && (
-            <EmployeeCheckIn sheet={existingSheet} />
+            <EmployeeCheckIn key={existingSheet.id} sheet={existingSheet} windows={activeCycle.windows} />
           )}
         </div>
       ) : (
@@ -56,7 +66,7 @@ const EmployeeDashboard: React.FC = () => {
               <strong>Manager Feedback:</strong> {existingSheet.managerFeedback}
             </div>
           )}
-          <GoalForm existingSheet={existingSheet} onSaved={() => {}} />
+          <GoalForm key={activeCycle.name} cycle={activeCycle.name} existingSheet={existingSheet} onSaved={() => {}} />
         </>
       )}
     </div>

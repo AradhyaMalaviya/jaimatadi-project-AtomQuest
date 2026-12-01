@@ -26,6 +26,26 @@ export interface Goal {
 }
 
 export type Quarter = 'Q1' | 'Q2' | 'Q3' | 'Q4';
+
+export interface CheckInWindow {
+  quarter: Quarter;
+  opensAt: string;
+  closesAt: string;
+}
+
+export interface PerformanceCycle {
+  name: string;
+  windows: CheckInWindow[];
+}
+
+export type GoalTemplate = Goal & { department?: string | null };
+
+export interface GoalSheetRevision {
+  id: string;
+  archivedAt: string;
+  reason: string;
+  snapshot: GoalSheet;
+}
 export type ProgressStatus = 'NOT_STARTED' | 'ON_TRACK' | 'COMPLETED';
 
 export interface GoalAchievement {
@@ -33,6 +53,7 @@ export interface GoalAchievement {
   status: ProgressStatus;
   overrideScore?: number; // New: manager override score
   overrideJustification?: string; // New: justification for override
+  archivedScore?: number | null;
 }
 
 export interface CheckIn {
@@ -42,12 +63,14 @@ export interface CheckIn {
   managerComment?: string;
   isSubmitted?: boolean;
   submittedAt?: string; // New: track when check-in was submitted
+  isLate?: boolean;
+  reviewedAt?: string;
 }
 
 export interface GoalSheet {
   id: string;
   employeeId: string;
-  cycle?: string;
+  cycle: string;
   status: GoalSheetStatus;
   goals: Goal[];
   submittedAt?: string;
@@ -64,13 +87,6 @@ export interface AuditEvent {
   targetId: string; // e.g., GoalSheet ID
   details: string;
 }
-
-export const MOCK_USERS: User[] = [
-  { id: 'user-alice', name: 'Alice (Employee)', role: 'EMPLOYEE', managerId: 'user-charlie', department: 'Engineering' },
-  { id: 'user-bob', name: 'Bob (Employee)', role: 'EMPLOYEE', managerId: 'user-charlie', department: 'Engineering' },
-  { id: 'user-charlie', name: 'Charlie (Manager L1)', role: 'MANAGER', managerId: 'user-diana', department: 'Engineering' },
-  { id: 'user-diana', name: 'Diana (Admin)', role: 'ADMIN', department: 'HR' },
-];
 
 export const MOCK_THRUST_AREAS = [
   'Revenue Growth',

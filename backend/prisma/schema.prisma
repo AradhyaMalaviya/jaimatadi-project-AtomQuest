@@ -40,6 +40,7 @@ model User {
   id          String   @id @default(uuid())
   name        String
   email       String   @unique
+  entraObjectId String? @unique
   role        Role     @default(EMPLOYEE)
   department  String?
   managerId   String?
@@ -48,16 +49,27 @@ model User {
   
   goalSheets  GoalSheet[]
   auditEvents AuditEvent[] @relation("Actor")
+  sessions    AuthSession[]
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
+}
+
+model AuthSession {
+  tokenHash String   @id
+  expiresAt DateTime
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
 }
 
 model GoalSheet {
   id              String          @id @default(uuid())
   employeeId      String
   employee        User            @relation(fields: [employeeId], references: [id])
-  cycle           String          // e.g., "2024"
+  cycle           String
+  performanceCycle PerformanceCycle @relation(fields: [cycle], references: [name])
   status          GoalSheetStatus @default(DRAFT)
   submittedAt     DateTime?
   approvedAt      DateTime?
@@ -65,11 +77,53 @@ model GoalSheet {
 
   goals           Goal[]
   checkIns        CheckIn[]
+  revisions       GoalSheetRevision[]
 
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
   @@unique([employeeId, cycle])
+}
+
+model PerformanceCycle {
+  name       String          @id
+  windows    CheckInWindow[]
+  goalSheets GoalSheet[]
+}
+
+model CheckInWindow {
+  cycle    String
+  quarter  Quarter
+  opensAt  DateTime
+  closesAt DateTime
+  performanceCycle PerformanceCycle @relation(fields: [cycle], references: [name], onDelete: Cascade)
+
+  @@id([cycle, quarter])
+}
+
+model GoalTemplate {
+  id             String  @id @default(uuid())
+  title          String
+  description    String?
+  department     String?
+  thrustArea     String
+  uom            String
+  baseline       Float?
+  target         String
+  weightage      Float
+  isShared       Boolean @default(false)
+  isLowerBetter  Boolean @default(false)
+}
+
+model GoalSheetRevision {
+  id         String    @id @default(uuid())
+  sheetId    String
+  sheet      GoalSheet @relation(fields: [sheetId], references: [id], onDelete: Restrict)
+  archivedAt DateTime  @default(now())
+  reason     String
+  snapshot   Json
+
+  @@index([sheetId, archivedAt])
 }
 
 model Goal {
@@ -102,6 +156,8 @@ model CheckIn {
   managerComment String?
   isSubmitted    Boolean   @default(false)
   submittedAt    DateTime?
+  isLate         Boolean   @default(false)
+  reviewedAt     DateTime?
 
   achievements   Achievement[]
 
@@ -137,4 +193,13 @@ model AuditEvent {
   actor     User     @relation("Actor", fields: [actorId], references: [id])
   targetId  String?  // ID of the goal sheet or user affected
   details   Json?    // Stores what changed
+
+  @@index([timestamp])
+  @@index([targetId, timestamp])
+}
+
+model ScheduledReport {
+  period   DateTime @id
+  filename String
+  content  String
 }

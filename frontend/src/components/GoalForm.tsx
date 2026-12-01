@@ -6,12 +6,13 @@ import type { Goal, GoalSheet, UoM } from '../types';
 
 interface GoalFormProps {
   existingSheet?: GoalSheet;
+  cycle: string;
   onSaved: () => void;
 }
 
-const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, onSaved }) => {
+const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, cycle, onSaved }) => {
   const { currentUser } = useAuth();
-  const { saveGoalSheet, sharedGoals } = useData();
+  const { saveGoalSheet, templates } = useData();
 
   const generateId = () => Math.random().toString(36).substr(2, 9);
 
@@ -19,7 +20,7 @@ const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, onSaved }) => {
     if (existingSheet && existingSheet.goals.length > 0) {
       return existingSheet.goals;
     }
-    const initialGoals = sharedGoals.map(sg => ({ ...sg, id: generateId() }));
+    const initialGoals: Goal[] = [];
     if (initialGoals.length === 0) {
       initialGoals.push({
         id: generateId(),
@@ -64,13 +65,13 @@ const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, onSaved }) => {
     }));
   };
 
-  const validate = (): boolean => {
+  const validate = (status: GoalSheet['status']): boolean => {
     if (goals.length > 8) {
       setError('Maximum 8 goals allowed.');
       return false;
     }
     const totalWeight = goals.reduce((sum, g) => sum + g.weightage, 0);
-    if (totalWeight !== 100) {
+    if (status === 'SUBMITTED' && Math.abs(totalWeight - 100) > 1e-8) {
       setError(`Total weightage must be exactly 100%. Current: ${totalWeight}%`);
       return false;
     }
@@ -79,7 +80,7 @@ const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, onSaved }) => {
       setError('Each goal must have a minimum weightage of 10%.');
       return false;
     }
-    const emptyFields = goals.some(g => !g.title || !g.target);
+    const emptyFields = goals.some(g => !g.title.trim() || !String(g.target).trim());
     if (emptyFields) {
       setError('All goals must have a title and target.');
       return false;
@@ -89,12 +90,12 @@ const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, onSaved }) => {
   };
 
   const handleSave = async (status: GoalSheet['status']) => {
-    if (!validate()) return;
+    if (!validate(status)) return;
 
     const sheet: GoalSheet = {
       id: existingSheet ? existingSheet.id : generateId(),
       employeeId: currentUser!.id,
-      cycle: existingSheet?.cycle || '2026 Annual',
+      cycle,
       status,
       goals,
       submittedAt: status === 'SUBMITTED' ? new Date().toISOString() : existingSheet?.submittedAt,
@@ -130,7 +131,7 @@ const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, onSaved }) => {
         <div key={goal.id} style={{ border: '1px solid #ddd', padding: '15px', marginBottom: '15px', borderRadius: '4px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px' }}>
             <strong>Goal {index + 1} {goal.isShared ? '(Shared KPI)' : ''}</strong>
-            {!goal.isShared && goals.length > 1 && (
+            {goals.length > 1 && (
               <button onClick={() => removeGoal(goal.id)} style={{ color: 'red', cursor: 'pointer', background: 'none', border: 'none' }}>Remove</button>
             )}
           </div>
@@ -227,6 +228,19 @@ const GoalForm: React.FC<GoalFormProps> = ({ existingSheet, onSaved }) => {
       ))}
 
       <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '20px' }}>
+        {templates.length > 0 && (
+          <label style={{ marginRight: '12px' }}>Add a goal template{' '}
+            <select value="" disabled={goals.length >= 8} onChange={event => {
+              const template = templates.find(item => item.id === event.target.value);
+              if (!template) return;
+              const goal = { ...template, id: generateId() };
+              setGoals(previous => previous.length === 1 && !previous[0].title ? [goal] : [...previous, goal]);
+            }}>
+              <option value="">Choose a template</option>
+              {templates.map(template => <option key={template.id} value={template.id}>{template.title}</option>)}
+            </select>
+          </label>
+        )}
         <button 
           onClick={addGoal} 
           disabled={goals.length >= 8}

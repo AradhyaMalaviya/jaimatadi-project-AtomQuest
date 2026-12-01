@@ -1,14 +1,24 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Outlet, useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 
 const Layout: React.FC = () => {
   const { currentUser, logout } = useAuth();
   const navigate = useNavigate();
+  const [isSigningOut, setIsSigningOut] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
 
   const handleLogout = async () => {
-    await logout();
-    navigate('/');
+    setIsSigningOut(true);
+    setLogoutError('');
+    try {
+      await logout();
+      navigate('/');
+    } catch {
+      setLogoutError('Sign-out could not be confirmed. Try again.');
+    } finally {
+      setIsSigningOut(false);
+    }
   };
 
   if (!currentUser) {
@@ -23,10 +33,13 @@ const Layout: React.FC = () => {
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '15px' }}>
           <span>{currentUser.name} | Role: {currentUser.role}</span>
-          <button onClick={handleLogout} style={{ padding: '5px 10px' }}>Logout</button>
+          <button onClick={handleLogout} disabled={isSigningOut} style={{ padding: '5px 10px' }}>
+            {isSigningOut ? 'Signing out…' : 'Logout'}
+          </button>
         </div>
       </header>
       <main style={{ padding: '20px' }}>
+        {logoutError && <p role="alert">{logoutError}</p>}
         <Outlet />
       </main>
     </div>

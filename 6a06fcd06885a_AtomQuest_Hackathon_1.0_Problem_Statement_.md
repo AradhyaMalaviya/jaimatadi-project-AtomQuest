@@ -4,7 +4,7 @@
 
 AtomQuest is an in-house Goal Setting and Tracking Portal designed to replace spreadsheet-driven performance planning with a structured, transparent, role-based digital workflow. The portal helps employees define measurable goals, helps managers review and approve those goals, and gives HR or leadership a clearer view of completion, progress, and organizational alignment.
 
-The current hackathon prototype demonstrates the most important workflow: an employee creates a goal sheet, submits it for manager approval, receives approval or rework feedback, logs quarterly achievements after approval, and receives manager check-in comments. The frontend is implemented with React, TypeScript, Vite, React Router, Context API state, and browser localStorage as a mock persistence layer.
+The hackathon prototype proved the core workflow from employee goal creation through manager approval and quarterly check-ins. The current checkout uses a React, TypeScript, and Vite frontend with a Fastify API and Prisma/PostgreSQL persistence. It includes Phase 5 pilot features for identity, reporting, and governance. Pilot acceptance still requires validation in the target environment.
 
 This document defines the problem, users, product scope, implementation phases, acceptance criteria, technical direction, risks, and long-term roadmap for turning the prototype into a production-ready enterprise performance enablement platform.
 
@@ -78,9 +78,9 @@ For leadership:
 | Leadership | Understand alignment and execution | Review roll-ups, identify risk areas, inspect trends | Strategic thrust areas are measurable and tracked |
 | System Owner | Operate and scale the platform | Configure cycles, maintain integrations, monitor quality and uptime | Stable, secure, and supportable system |
 
-## 6. Current Prototype Summary
+## 6. Original Hackathon Prototype
 
-The current implementation is a frontend prototype with mock data and local browser persistence. It demonstrates the core user experience and validates the workflow logic before backend investment.
+The original hackathon prototype used mock data and browser storage. The list below records that release's scope. Current setup and deployment status are documented in [README.md](README.md) and [DEPLOYMENT.md](DEPLOYMENT.md).
 
 Implemented capabilities:
 
@@ -136,7 +136,7 @@ AtomQuest should be described and delivered through the following phases. This p
 | Phase 2 | Goal Creation, Validation, and Manager Approval | Allow employees to create goal sheets and managers to review, return, approve, and lock them | Implemented |
 | Phase 3 | Achievement Tracking, Quarterly Check-ins, and Scoring | Allow employees to submit quarterly actuals and managers to review progress with comments | Complete for prototype scope |
 | Phase 4 | Reporting, Analytics, and Governance | Add richer dashboards, exports, compliance views, summaries, rollups, and audit reporting | Complete |
-| Phase 5 | Backend, Security, and Enterprise Authentication | Replace localStorage with APIs, database, RBAC, audit logs, and SSO | Planned |
+| Phase 5 | Backend, Security, and Enterprise Authentication | Replace workflow browser storage with APIs, database, RBAC, audit logs, and SSO | Pilot implementation available. Hosted acceptance pending. |
 | Phase 6 | Integrations, Notifications, and Workflow Automation | Connect to HRIS, org directory, email, Teams or Slack, reminders, and approval automation | Planned |
 | Phase 7 | Intelligence, Scale, and Continuous Improvement | Add advanced analytics, recommendations, trend detection, risk prediction, and production scale | Planned |
 
@@ -301,10 +301,10 @@ Scoring behavior in the current prototype:
 
 Production enhancements:
 
-- Require override justification when an override score is entered.
-- Add trend indicators across quarters.
-- Add check-in windows and late submission status.
-- Move scoring audit and review events to immutable backend storage.
+- Require override justification. The pilot implementation enforces it in the UI and API.
+- Add trend indicators across quarters. Tracked in Phase 7.
+- Add check-in windows and late submission status. The pilot supports configured windows and late flags.
+- Move scoring audit and review events to database-enforced append-only storage. Implemented in the pilot.
 
 Acceptance criteria:
 
@@ -356,21 +356,16 @@ Purpose:
 
 - Convert the prototype into a secure and reliable application with real persistence.
 
-Planned capabilities:
+Pilot implementation:
 
-- REST or GraphQL API for users, goal sheets, goals, check-ins, comments, reports, and audit events.
-- PostgreSQL database with migrations.
-- Move reports and audit storage from localStorage to backend APIs.
-- Make audit events immutable and server-enforced.
-- Scheduled exports and report-level access controls.
-- Server-side validation matching frontend rules.
-- Role-based access control enforced on the server.
-- Microsoft Entra ID or equivalent SSO integration.
-- Secure session handling.
-- Immutable audit log.
-- Environment-based configuration.
-- Error monitoring and structured logs.
-- API tests and CI checks.
+- Fastify REST API, Prisma/PostgreSQL migrations, and database readiness.
+- Server-side validation, role and manager scope checks, and append-only audit and amendment history.
+- Microsoft Entra authorization-code flow, server-side sessions, and development-only demo accounts.
+- Admin report filters, CSV downloads, and optional scheduled CSV generation.
+- Configurable cycles and check-in windows, optional goal templates, and amendment snapshots.
+- Environment configuration, structured server logs, API integration tests, and browser workflow checks.
+
+Pilot acceptance still requires a real Entra tenant, a deployment and restore exercise, and an agreed HR audit retention policy.
 
 Acceptance criteria:
 
@@ -476,7 +471,7 @@ Acceptance criteria:
 
 ## 11. Recommended Technical Architecture
 
-Current prototype:
+Original prototype:
 
 - Frontend: React 19, TypeScript, Vite.
 - Routing: React Router 7.
@@ -487,9 +482,9 @@ Current prototype:
 Recommended production architecture:
 
 - Frontend: React, TypeScript, Vite, tested component library or design system.
-- Backend: Node.js with Express or NestJS.
+- Backend: Fastify on Node.js.
 - Database: PostgreSQL.
-- ORM: Prisma or TypeORM.
+- ORM: Prisma with committed migrations.
 - Authentication: Microsoft Entra ID using OIDC.
 - Authorization: Server-side RBAC with manager hierarchy checks.
 - API: REST endpoints or GraphQL schema for goal, check-in, report, and admin workflows.
@@ -598,15 +593,10 @@ The hackathon submission is successful when:
 
 Priority enhancements after the hackathon:
 
-- Persistent backend and database.
-- Real authentication and RBAC.
-- Backend immutable audit event model.
-- Backend-governed HR reports.
-- Goal templates and shared KPIs.
-- Configurable cycles and check-in windows.
+- Validate the Phase 5 backend, Entra authentication, append-only audit, and HR reports with the pilot team.
+- Confirm HR policy for audit retention, optional shared KPIs, cycle assignment, and post-approval acknowledgement.
 - Email or Teams notifications.
 - Production scoring policy configuration.
-- Required override justification and persistent scoring audit.
 - Manager and admin weighted score roll-ups.
 - Performance review integration.
 - Advanced analytics and recommendations.

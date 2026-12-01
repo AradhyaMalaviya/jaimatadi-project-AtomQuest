@@ -8,7 +8,7 @@ This file provides concise but complete project context for AI assistants, contr
 
 AtomQuest is an in-house web portal for structured goal setting, manager approval, quarterly achievement tracking, and performance governance. The product is intended to replace manual spreadsheet and email workflows with a role-based system that makes goals measurable, approvals traceable, check-ins continuous, and reporting easier for HR and leadership.
 
-The current implementation is a hackathon-ready product prototype with a Phase 5 backend foundation. It is not fully production-ready yet, but goal workflow data now moves through backend APIs backed by Prisma and a PostgreSQL schema. Mock users remain available for local development, and Microsoft Entra ID SSO is scaffolded for enterprise authentication.
+The core hackathon workflows and Phase 5 pilot features are implemented. Fastify persists workflow data through Prisma and PostgreSQL. Microsoft Entra sign-in is available when configured for a provisioned tenant and user directory. The target deployment and tenant still need pilot acceptance testing.
 
 ## 3. Current Technical Stack
 
@@ -19,10 +19,10 @@ The current implementation is a hackathon-ready product prototype with a Phase 5
 | Build tool | Vite |
 | Routing | React Router 7 |
 | State management | React Context API |
-| Persistence | Backend API with Prisma/PostgreSQL foundation |
+| Persistence | Prisma and PostgreSQL with checked-in migrations |
 | Styling | CSS and inline component styles |
 | Backend | Fastify, Prisma, PostgreSQL schema, JWT auth |
-| Authentication | Mock user selection with backend JWTs; Microsoft Entra ID SSO scaffold |
+| Authentication | Microsoft Entra ID authorization code with PKCE, opaque HttpOnly sessions, and JWT access tokens. Demo sign-in in development. |
 
 ## 4. Project Structure
 
@@ -64,9 +64,13 @@ From the project root:
 
 ```bash
 npm run install
-npm run dev
+npm run db:migrate
+npm run dev:backend
+npm run dev:frontend
 npm run build
 npm run lint
+npm test
+npm run test:browser
 ```
 
 From `frontend`:
@@ -79,11 +83,11 @@ npm run lint
 npm run preview
 ```
 
-Use `npm run build` to type-check and build the frontend. Use `npm run lint` to run ESLint.
+Use Node.js 22.13+ in the 22.x line, 24.x, or 26 and later. The root build type-checks both apps. Set up PostgreSQL and `backend/.env` using the root README. Use a disposable database for tests.
 
 ## 6. Mock Users
 
-The login screen allows selecting a mock user. No password is required.
+In development, the login screen allows selecting a seeded demo user.
 
 | User | Role | Purpose |
 | --- | --- | --- |
@@ -92,18 +96,11 @@ The login screen allows selecting a mock user. No password is required.
 | Charlie (Manager L1) | Manager | Review goal sheets and quarterly check-ins |
 | Diana (Admin) | Admin | View organization-level completion overview |
 
-Mock users are defined in `frontend/src/types/index.ts`.
+Demo users are defined in `backend/src/config/mockUsers.ts`. Managers and admins load their authorized directory from the API.
 
-## 7. LocalStorage Keys
+## 7. Sessions
 
-The frontend stores auth session state locally, while workflow data is loaded from the backend API.
-
-| Key | Purpose |
-| --- | --- |
-| `auth_access_token` | Stores the backend JWT access token for local development |
-| `auth_current_user` | Stores the last signed-in user so protected routes can restore the session |
-
-When testing from a clean state, clear these keys in the browser dev tools or clear site data.
+The browser sends an HttpOnly session cookie to the API. The frontend keeps the short-lived access token in memory and restores the session on reload. Protected API calls check that the server-side session is active and read the user's current role. Logout revokes both access and refresh. The frontend removes legacy browser-stored tokens on startup.
 
 ## 8. Standard Project Phase Model
 
@@ -116,11 +113,11 @@ Use this phase model whenever updating documentation, roadmaps, issues, or imple
 | Phase 2 | Goal Creation, Validation, and Manager Approval | Implemented |
 | Phase 3 | Achievement Tracking, Quarterly Check-ins, and Scoring | Complete for prototype scope |
 | Phase 4 | Reporting, Analytics, and Governance | Complete |
-| Phase 5 | Backend, Security, and Enterprise Authentication | In progress |
+| Phase 5 | Backend, Security, and Enterprise Authentication | Pilot implementation available. Hosted acceptance pending. |
 | Phase 6 | Integrations, Notifications, and Workflow Automation | Planned |
 | Phase 7 | Intelligence, Scale, and Continuous Improvement | Planned |
 
-Do not describe the current prototype as production-ready. It is a functional frontend prototype with the core workflow implemented.
+Describe the app as a Phase 5 pilot implementation until the hosted deployment and Entra tenant pass acceptance checks.
 
 ## 9. Implemented Capabilities by Phase
 
@@ -147,7 +144,7 @@ Implemented in the app:
 - Role-based dashboard routing.
 - Auth context.
 - Data context.
-- Backend-backed workflow persistence after Phase 5; frontend session restore through browser storage.
+- Backend-backed workflow persistence and session restore through the API.
 
 Key files:
 
@@ -233,7 +230,7 @@ Key file:
 
 ### Phase 5 - Backend, Security, and Enterprise Authentication
 
-Implemented foundation:
+Implemented capabilities:
 
 - Fastify backend API under `backend/src`.
 - Prisma PostgreSQL schema under `backend/prisma/schema.prisma`.
@@ -242,19 +239,20 @@ Implemented foundation:
 - JWT authentication and backend role checks.
 - Manager hierarchy authorization for manager-owned workflow actions.
 - Server-side audit event writes for workflow and export actions.
-- Microsoft Entra ID SSO route scaffold with MSAL.
+- Microsoft Entra ID authorization-code flow with MSAL, PKCE, and provisioned object IDs.
 - Frontend API client in `frontend/src/services/api.ts`.
 - Frontend `AuthProvider` and `DataProvider` use backend APIs for auth and workflow data.
-- CI workflow in `.github/workflows/ci.yml`.
+- CI workflow with PostgreSQL migrations, backend and frontend builds, integration tests, lint, and a browser workflow.
 - Environment template in `backend/.env.example`.
+- Named cycles, per-quarter windows, late submission flags, and optional goal templates by department.
+- Admin-approved amendments that preserve the previous baseline, check-ins, and scores in append-only history.
+- Shared filters for dashboard queries and CSV export. Optional UTC scheduled CSV generation and audited admin downloads.
 
-Remaining Phase 5 hardening:
+Pilot acceptance:
 
-- Run against a real PostgreSQL instance in the target deployment environment.
-- Complete production SSO tenant configuration and callback registration.
-- Expand report APIs to cover every frontend dashboard rollup and export format.
-- Add migration/deployment runbooks and recovery steps.
-- Add broader API integration tests and security tests.
+- Configure the deployment database, verify a backup restore, and confirm readiness probes.
+- Register the target Entra callback and verify live sign-in for each provisioned role.
+- Agree on HR audit retention, report scheduling, and pilot workflow policies.
 
 ### Phase 6 - Integrations, Notifications, and Workflow Automation
 
@@ -301,13 +299,7 @@ Current enforced rules:
 - Mock users carry department values for Phase 4 department summaries.
 - Audit events are persisted through backend audit storage.
 
-Future business rules to consider:
-
-- Add start and end dates.
-- Add formal amendment workflow after approval.
-- Add check-in open and close windows.
-- Require override justification when an override score is entered.
-- Add audit entries for every material change.
+Remaining policy decisions include goal start and end dates, employee acknowledgement for approved amendments, and audit retention. The pilot enforces override justification and opening dates, marks late check-ins, and archives approved baselines before reopening them.
 
 ## 11. Current Scoring Rules
 
@@ -324,7 +316,7 @@ Current implementation in `frontend/src/utils/scoreCalculator.ts`:
 
 Important limitation:
 
-- Phase 3 is complete for prototype scope, but check-in windows, late submission states, trend indicators, and mandatory override-justification validation are still future work.
+- Cross-quarter trend indicators remain in Phase 7. The pilot records late submissions and requires a justification for score overrides.
 
 ## 12. Development Guidance
 
@@ -357,7 +349,7 @@ When changing documentation:
 
 Use this flow after significant changes:
 
-1. Start the app with `npm run dev`.
+1. Start the backend and frontend with `npm run dev:backend` and `npm run dev:frontend` after applying migrations.
 2. Log in as Alice.
 3. Create a goal sheet with invalid total weightage and confirm validation appears.
 4. Correct total weightage to 100 percent and submit.
@@ -373,16 +365,11 @@ Use this flow after significant changes:
 
 ## 14. Known Limitations
 
-- Backend API foundation exists, but production deployment hardening is still in progress.
-- No database.
-- No password or SSO.
-- No server-side RBAC.
-- Audit events are backend-backed, but production immutability and retention policy still need deployment hardening.
-- No notification system.
-- No formal cycle configuration.
-- No check-in window or late submission enforcement.
+- Hosted pilot deployment and real Entra tenant verification remain pending.
+- The production audit-retention period remains an HR decision.
+- HRIS, notifications, and reminder automation belong to Phase 6.
+- Cross-cycle trends and recommendations belong to Phase 7.
 - PDF export uses the browser print flow.
-- No automated tests currently documented in the app.
 
 ## 15. Documentation Set
 
@@ -391,4 +378,5 @@ Use the documents as follows:
 - `6a06fcd06885a_AtomQuest_Hackathon_1.0_Problem_Statement_.md`: Strategic problem statement, value proposition, phase roadmap, risks, demo flow, and long-term direction.
 - `PRD.md`: Product requirements, user journeys, business rules, phase-specific requirements, and acceptance criteria.
 - `GEMINI.md`: AI assistant and maintainer context for working on the codebase.
-- `frontend/README.md`: Setup, frontend architecture, feature guide, and operator instructions for running the prototype.
+- `README.md`: Local setup, demo workflow, and verification commands.
+- `DEPLOYMENT.md`: Migration, identity, readiness, reporting, and recovery procedures.

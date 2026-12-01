@@ -1,16 +1,17 @@
 import React, { useState } from 'react';
-import type { GoalSheet, Quarter, GoalAchievement, ProgressStatus } from '../types';
+import type { CheckInWindow, GoalSheet, Quarter, GoalAchievement, ProgressStatus } from '../types';
 import { useData } from '../hooks/useData';
 import { useAuth } from '../hooks/useAuth';
 import { calculateScore } from '../utils/scoreCalculator';
 
 interface EmployeeCheckInProps {
   sheet: GoalSheet;
+  windows: CheckInWindow[];
 }
 
 const QUARTERS: Quarter[] = ['Q1', 'Q2', 'Q3', 'Q4'];
 
-const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet }) => {
+const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet, windows }) => {
   const { saveCheckIn } = useData();
   const { currentUser } = useAuth();
   const [selectedQuarter, setSelectedQuarter] = useState<Quarter>('Q1');
@@ -18,6 +19,9 @@ const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet }) => {
   const [isSubmitting, setIsSubmitting] = useState(false);
   
   const existingCheckIn = sheet.checkIns?.find(c => c.quarter === selectedQuarter);
+  const window = windows.find(item => item.quarter === selectedQuarter);
+  const notOpen = !!window && new Date(window.opensAt) > new Date();
+  const reviewed = !!existingCheckIn?.reviewedAt;
   
   const [achievements, setAchievements] = useState<Record<string, GoalAchievement>>(() => {
     return existingCheckIn?.achievements || {};
@@ -51,7 +55,9 @@ const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet }) => {
       await saveCheckIn(sheet.id, {
         id: existingCheckIn?.id,
         quarter: selectedQuarter,
-        achievements,
+        achievements: Object.fromEntries(sheet.goals.map(goal => [
+          goal.id, achievements[goal.id] ?? { actual: '', status: 'NOT_STARTED' },
+        ])),
         isSubmitted: true,
         managerComment: existingCheckIn?.managerComment,
         submittedAt: existingCheckIn?.submittedAt || new Date().toISOString()
@@ -68,23 +74,27 @@ const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet }) => {
     }
   };
 
-  const weightedOverallScore = sheet.goals.reduce((acc, g) => {
+  const weightedOverallScore = sheet.goals.reduce<number | null>((acc, g) => {
     const score = calculateScore(g, achievements[g.id]);
     if (score === null) return acc;
-    return acc + (score * (g.weightage / 100));
-  }, 0);
+    return (acc ?? 0) + (score * (g.weightage / 100));
+  }, null);
 
   return (
     <div style={{ marginTop: '20px', padding: '20px', backgroundColor: '#f8f9fa', borderRadius: '8px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
         <h3>Quarterly Check-in</h3>
         <div style={{ padding: '10px', backgroundColor: '#e2e8f0', borderRadius: '4px', fontWeight: 'bold' }}>
-          Weighted Overall Score: {weightedOverallScore.toFixed(1)}%
+          Weighted Overall Score: {weightedOverallScore === null ? 'N/A' : weightedOverallScore.toFixed(1) + '%'}
         </div>
       </div>
+      {window && <p>Opens {new Date(window.opensAt).toLocaleString()} · Due {new Date(window.closesAt).toLocaleString()}</p>}
+      {notOpen && <p role="status">This check-in window has not opened.</p>}
+      {existingCheckIn?.isLate && <p role="status">Submitted late.</p>}
+      {reviewed && <p role="status">Reviewed by your manager. This submission is locked.</p>}
       <div style={{ marginBottom: '15px', marginTop: '10px' }}>
-        <label style={{ marginRight: '10px' }}><strong>Select Quarter:</strong></label>
-        <select value={selectedQuarter} onChange={handleQuarterChange} style={{ padding: '5px' }}>
+        <label htmlFor="employee-check-in-quarter" style={{ marginRight: '10px' }}><strong>Select Quarter</strong></label>
+        <select id="employee-check-in-quarter" value={selectedQuarter} onChange={handleQuarterChange} style={{ padding: '5px' }}>
           {QUARTERS.map(q => <option key={q} value={q}>{q}</option>)}
         </select>
       </div>
@@ -115,6 +125,8 @@ const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet }) => {
                 <td style={{ padding: '8px', border: '1px solid #ddd' }}>
                   <input 
                     type={g.uom === 'TIMELINE' ? 'date' : 'text'}
+                    aria-label={'Actual achievement for ' + g.title}
+                    disabled={notOpen || reviewed}
                     value={ach?.actual || ''}
                     onChange={(e) => handleActualChange(g.id, e.target.value)}
                     style={{ width: '100%', padding: '4px' }}
@@ -123,6 +135,8 @@ const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet }) => {
                 <td style={{ padding: '8px', border: '1px solid #ddd' }}>
                   <select 
                     value={ach?.status || 'NOT_STARTED'} 
+                    aria-label={'Progress status for ' + g.title}
+                    disabled={notOpen || reviewed}
                     onChange={(e) => handleStatusChange(g.id, e.target.value as ProgressStatus)}
                     style={{ width: '100%', padding: '4px' }}
                   >
@@ -157,7 +171,7 @@ const EmployeeCheckIn: React.FC<EmployeeCheckInProps> = ({ sheet }) => {
       )}
 
       <div style={{ marginTop: '20px', display: 'flex', justifyContent: 'flex-end' }}>
-        <button onClick={handleSubmit} disabled={isSubmitting} style={{ padding: '10px 20px', backgroundColor: '#3b82f6', color: 'white', border: 'none', cursor: isSubmitting ? 'wait' : 'pointer', borderRadius: '4px' }}>
+        <button onClick={handleSubmit} disabled={isSubmitting || notOpen || reviewed} style={{ padding: '10px 20px', backgroundColor: '#3b82f6', color: 'white', border: 'none', cursor: isSubmitting ? 'wait' : 'pointer', borderRadius: '4px' }}>
           {isSubmitting ? 'Submitting...' : `Submit ${selectedQuarter} Check-in`}
         </button>
       </div>

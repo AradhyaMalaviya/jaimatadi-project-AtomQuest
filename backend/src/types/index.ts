@@ -34,7 +34,7 @@ export interface CheckInDto {
   quarter: Quarter;
   achievements: {
     goalId: string;
-    actual: string;
+    actual?: string;
     status: ProgressStatus;
   }[];
 }
@@ -43,7 +43,7 @@ export interface CheckInReviewDto {
   managerComment?: string;
   overrides?: {
     goalId: string;
-    overrideScore: number;
-    overrideJustification: string;
+    overrideScore: number | null;
+    overrideJustification?: string;
   }[];
 }

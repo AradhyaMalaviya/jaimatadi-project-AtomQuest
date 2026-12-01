@@ -1,191 +1,189 @@
+import { GoalSheetStatus, Prisma } from '@prisma/client';
 import { prisma } from '../db/client';
-import { GoalSheetStatus } from '@prisma/client';
-import { UpdateGoalSheetDto, ManagerReviewDto } from '../types';
+import { ManagerReviewDto, UpdateGoalSheetDto, UserContext } from '../types';
 import { auditService } from './auditService';
+import { calculateScore } from '../utils/scoreCalculator';
+import { HttpError } from '../utils/httpError';
 
 const goalSheetInclude = {
   goals: true,
   checkIns: { include: { achievements: true } },
+} satisfies Prisma.GoalSheetInclude;
+
+type SheetWithCheckIns = Prisma.GoalSheetGetPayload<{ include: typeof goalSheetInclude }>;
+
+// Older versions could persist an achievement against a goal on another sheet.
+export const scopeSheetAchievements = ({ goals, checkIns, ...sheet }: SheetWithCheckIns): SheetWithCheckIns => {
+  const goalIds = new Set(goals.map(goal => goal.id));
+  return {
+    ...sheet,
+    goals,
+    checkIns: checkIns.map(checkIn => ({
+      ...checkIn, achievements: checkIn.achievements.filter(achievement => goalIds.has(achievement.goalId)),
+    })),
+  };
+};
+
+const sheetScope = (userId: string, role: string): Prisma.GoalSheetWhereInput => {
+  if (role === 'ADMIN') return {};
+  if (role === 'MANAGER') return { employee: { managerId: userId } };
+  return { employeeId: userId };
+};
+
+const editable = (status: GoalSheetStatus) =>
+  status === GoalSheetStatus.DRAFT || status === GoalSheetStatus.RETURNED;
+
+export const lockGoalSheet = (tx: Prisma.TransactionClient, sheetId: string) =>
+  tx.$queryRaw`SELECT id FROM "GoalSheet" WHERE id = ${sheetId} FOR UPDATE`;
+
+const validateTotal = (goals: { weightage: number }[]) => {
+  const total = goals.reduce((sum, goal) => sum + goal.weightage, 0);
+  if (Math.abs(total - 100) > 1e-8) throw new HttpError(400, 'Total weightage must equal exactly 100%');
 };
 
 export const goalSheetService = {
-  async getVisibleSheets(userId: string, role: string, cycle?: string) {
-    const cycleFilter = cycle ? { cycle } : {};
-
-    if (role === 'ADMIN') {
-      return prisma.goalSheet.findMany({
-        where: cycleFilter,
-        include: goalSheetInclude,
-        orderBy: { updatedAt: 'desc' },
-      });
-    }
-
-    if (role === 'MANAGER') {
-      return prisma.goalSheet.findMany({
-        where: {
-          ...cycleFilter,
-          employee: { managerId: userId },
-        },
-        include: goalSheetInclude,
-        orderBy: { updatedAt: 'desc' },
-      });
-    }
-
+  getVisibleSheets(userId: string, role: string, cycle?: string) {
     return prisma.goalSheet.findMany({
-      where: {
-        ...cycleFilter,
-        employeeId: userId,
-      },
+      where: { ...sheetScope(userId, role), cycle },
       include: goalSheetInclude,
       orderBy: { updatedAt: 'desc' },
     });
   },
 
-  async getByEmployeeId(employeeId: string, cycle: string) {
+  getByEmployeeId(employeeId: string, cycle: string) {
     return prisma.goalSheet.findUnique({
       where: { employeeId_cycle: { employeeId, cycle } },
       include: goalSheetInclude,
     });
   },
 
+  async getRevisions(sheetId: string, user: UserContext) {
+    const sheet = await prisma.goalSheet.findFirst({
+      where: { id: sheetId, ...sheetScope(user.userId, user.role) },
+      select: { revisions: { orderBy: { archivedAt: 'desc' } } },
+    });
+    if (!sheet) throw new HttpError(404, 'Goal sheet not found');
+    return sheet.revisions;
+  },
+
   async createOrUpdateDraft(employeeId: string, cycle: string, data: UpdateGoalSheetDto) {
-    // Validate business rules
-    if (data.goals.length > 8) throw new Error('Maximum 8 goals allowed');
-    
-    for (const goal of data.goals) {
-      if (goal.weightage < 10) throw new Error('Minimum 10% weightage per goal required');
-    }
-
-    return prisma.$transaction(async (tx) => {
-      let sheet = await tx.goalSheet.findUnique({
+    return prisma.$transaction(async tx => {
+      // Serialize first writes before the employee has a sheet row to lock.
+      await tx.$queryRaw`SELECT 1 FROM pg_advisory_xact_lock(hashtext(${employeeId}), hashtext(${cycle}))`;
+      if (!await tx.performanceCycle.findUnique({ where: { name: cycle } })) {
+        throw new HttpError(400, 'Select a configured performance cycle');
+      }
+      const sheet = await tx.goalSheet.upsert({
         where: { employeeId_cycle: { employeeId, cycle } },
+        create: { employeeId, cycle },
+        update: { updatedAt: new Date() },
       });
-
-      if (sheet && sheet.status !== GoalSheetStatus.DRAFT && sheet.status !== GoalSheetStatus.RETURNED) {
-        throw new Error('Cannot edit a locked goal sheet');
+      if (!editable(sheet.status)) throw new HttpError(409, 'Cannot edit a locked goal sheet');
+      if (await tx.checkIn.count({ where: { sheetId: sheet.id } })) {
+        throw new HttpError(409, 'This sheet has check-ins. Archive the approved baseline before editing');
       }
-
-      if (!sheet) {
-        sheet = await tx.goalSheet.create({
-          data: { employeeId, cycle, status: GoalSheetStatus.DRAFT },
-        });
-      }
-
-      // Replace goals
       await tx.goal.deleteMany({ where: { sheetId: sheet.id } });
-      await tx.goal.createMany({
-        data: data.goals.map((g) => ({ ...g, sheetId: sheet!.id })),
-      });
-
-      await auditService.logEvent('EDIT', employeeId, sheet.id);
-
-      return tx.goalSheet.findUnique({
-        where: { id: sheet.id },
-        include: goalSheetInclude,
-      });
+      await tx.goal.createMany({ data: data.goals.map(goal => ({ ...goal, sheetId: sheet.id })) });
+      await auditService.logEvent('EDIT', employeeId, sheet.id, { goalCount: data.goals.length }, tx);
+      return tx.goalSheet.findUniqueOrThrow({ where: { id: sheet.id }, include: goalSheetInclude });
     });
   },
 
-  async unlockSheet(sheetId: string, adminId: string) {
-    const sheet = await prisma.goalSheet.findUnique({ where: { id: sheetId } });
-    if (!sheet) throw new Error('Goal sheet not found');
-    
-    const result = await prisma.goalSheet.update({
-      where: { id: sheetId },
-      data: { status: GoalSheetStatus.DRAFT },
-      include: goalSheetInclude,
+  async unlockSheet(sheetId: string, adminId: string, reason: string) {
+    return prisma.$transaction(async tx => {
+      await lockGoalSheet(tx, sheetId);
+      const sheet = await tx.goalSheet.findUnique({ where: { id: sheetId }, include: goalSheetInclude });
+      if (!sheet) throw new HttpError(404, 'Goal sheet not found');
+      const legacyReopen = editable(sheet.status) && !!sheet.approvedAt && sheet.checkIns.length > 0;
+      if (sheet.status !== GoalSheetStatus.APPROVED && !legacyReopen) {
+        throw new HttpError(409, 'Only approved sheets or previously reopened sheets with check-ins can be archived');
+      }
+      const goals = new Map(sheet.goals.map(goal => [goal.id, goal]));
+      const checkIns = scopeSheetAchievements(sheet).checkIns.map(checkIn => ({
+        ...checkIn,
+        achievements: checkIn.achievements.map(achievement => {
+          const goal = goals.get(achievement.goalId);
+          return { ...achievement, score: goal ? calculateScore(goal, achievement) : null };
+        }),
+      }));
+      const snapshot = JSON.parse(JSON.stringify({ ...sheet, checkIns })) as Prisma.InputJsonValue;
+      const revision = await tx.goalSheetRevision.create({ data: { sheetId, reason, snapshot } });
+      await tx.checkIn.deleteMany({ where: { sheetId } });
+      const result = await tx.goalSheet.update({
+        where: { id: sheetId },
+        data: { status: GoalSheetStatus.DRAFT, approvedAt: null, submittedAt: null, managerFeedback: null },
+        include: goalSheetInclude,
+      });
+      await auditService.logEvent('UNLOCK', adminId, sheetId, { reason, revisionId: revision.id }, tx);
+      return result;
     });
-
-    await auditService.logEvent('UNLOCK', adminId, sheetId);
-    return result;
   },
 
   async submitForApproval(employeeId: string, cycle: string) {
-    const sheet = await prisma.goalSheet.findUnique({
-      where: { employeeId_cycle: { employeeId, cycle } },
-      include: { goals: true },
-    });
-
-    if (!sheet) throw new Error('Goal sheet not found');
-    if (sheet.status !== GoalSheetStatus.DRAFT && sheet.status !== GoalSheetStatus.RETURNED) {
-      throw new Error('Goal sheet is already submitted or approved');
-    }
-
-    const totalWeightage = sheet.goals.reduce((sum, g) => sum + g.weightage, 0);
-    if (totalWeightage !== 100) throw new Error('Total weightage must equal exactly 100%');
-
-    for (const goal of sheet.goals) {
-      if (!goal.title || !goal.target) {
-        throw new Error(`Goal "${goal.title || 'Untitled'}" is missing title or target`);
+    return prisma.$transaction(async tx => {
+      const found = await tx.goalSheet.findUnique({ where: { employeeId_cycle: { employeeId, cycle } } });
+      if (!found) throw new HttpError(404, 'Goal sheet not found');
+      await lockGoalSheet(tx, found.id);
+      const sheet = await tx.goalSheet.findUniqueOrThrow({ where: { id: found.id }, include: { goals: true } });
+      if (!editable(sheet.status)) throw new HttpError(409, 'Goal sheet is already submitted or approved');
+      validateTotal(sheet.goals);
+      for (const goal of sheet.goals) {
+        if (!goal.title.trim() || !goal.target.trim()) throw new HttpError(400, 'Every goal requires a title and target');
       }
-    }
-
-    const result = await prisma.goalSheet.update({
-      where: { id: sheet.id },
-      data: { status: GoalSheetStatus.SUBMITTED, submittedAt: new Date() },
-      include: goalSheetInclude,
+      const result = await tx.goalSheet.update({
+        where: { id: sheet.id },
+        data: { status: GoalSheetStatus.SUBMITTED, submittedAt: new Date() },
+        include: goalSheetInclude,
+      });
+      await auditService.logEvent('SUBMIT', employeeId, sheet.id, undefined, tx);
+      return result;
     });
-
-    await auditService.logEvent('SUBMIT', employeeId, sheet.id);
-    return result;
   },
 
   async managerReview(sheetId: string, managerId: string, data: ManagerReviewDto, action: 'APPROVE' | 'RETURN') {
-    const sheet = await prisma.goalSheet.findUnique({
-      where: { id: sheetId },
-      include: { employee: true, goals: true },
-    });
-
-    if (!sheet) throw new Error('Goal sheet not found');
-    if (sheet.employee.managerId !== managerId) throw new Error('Unauthorized: You are not this employee\'s manager');
-    if (sheet.status !== GoalSheetStatus.SUBMITTED) throw new Error('Goal sheet is not pending approval');
-
-    if (action === 'APPROVE') {
-      const result = await prisma.$transaction(async (tx) => {
-        // Apply edits if provided
-        if (data.goals) {
-          for (const gUpdate of data.goals) {
-            await tx.goal.update({
-              where: { id: gUpdate.id },
-              data: { target: gUpdate.target, weightage: gUpdate.weightage },
-            });
-          }
-        }
-
-        // Re-validate weightage after potential edits
-        const updatedGoals = await tx.goal.findMany({ where: { sheetId } });
-        const totalWeightage = updatedGoals.reduce((sum, g) => sum + g.weightage, 0);
-        if (totalWeightage !== 100) throw new Error('Total weightage must be exactly 100% for approval');
-
-        return tx.goalSheet.update({
-          where: { id: sheetId },
-          data: { status: GoalSheetStatus.APPROVED, approvedAt: new Date(), managerFeedback: data.managerFeedback },
-          include: goalSheetInclude,
-        });
-      });
-
-      await auditService.logEvent('APPROVE', managerId, sheetId);
-      return result;
-    } else {
-      if (!data.managerFeedback) throw new Error('Feedback is required when returning a goal sheet');
-      const result = await prisma.goalSheet.update({
+    return prisma.$transaction(async tx => {
+      await lockGoalSheet(tx, sheetId);
+      const sheet = await tx.goalSheet.findUnique({
         where: { id: sheetId },
-        data: { status: GoalSheetStatus.RETURNED, managerFeedback: data.managerFeedback },
+        include: { employee: { select: { managerId: true } }, goals: true },
+      });
+      if (!sheet) throw new HttpError(404, 'Goal sheet not found');
+      if (sheet.employee.managerId !== managerId) throw new HttpError(403, 'You are not this employee’s manager');
+      if (sheet.status !== GoalSheetStatus.SUBMITTED) throw new HttpError(409, 'Goal sheet is not pending approval');
+
+      const edits = data.goals ?? [];
+      const byId = new Map(edits.map(goal => [goal.id, goal]));
+      if (byId.size !== edits.length || edits.some(edit => !sheet.goals.some(goal => goal.id === edit.id))) {
+        throw new HttpError(400, 'Edited goals must belong to the reviewed sheet');
+      }
+      if (action === 'APPROVE') {
+        validateTotal(sheet.goals.map(goal => byId.get(goal.id) ?? goal));
+        for (const { id, target, weightage } of edits) {
+          await tx.goal.update({ where: { id, sheetId }, data: { target, weightage } });
+        }
+      }
+
+      const result = await tx.goalSheet.update({
+        where: { id: sheetId },
+        data: {
+          status: action === 'APPROVE' ? GoalSheetStatus.APPROVED : GoalSheetStatus.RETURNED,
+          approvedAt: action === 'APPROVE' ? new Date() : null,
+          managerFeedback: data.managerFeedback || null,
+        },
         include: goalSheetInclude,
       });
-
-      await auditService.logEvent('RETURN', managerId, sheetId, { feedback: data.managerFeedback });
+      await auditService.logEvent(action, managerId, sheetId, {
+        feedback: data.managerFeedback || null,
+        edits: action === 'APPROVE' ? edits : [],
+      }, tx);
       return result;
-    }
+    });
   },
 
-  async getPendingApprovals(managerId: string) {
+  getPendingApprovals(managerId: string) {
     return prisma.goalSheet.findMany({
-      where: {
-        employee: { managerId },
-        status: GoalSheetStatus.SUBMITTED,
-      },
-      include: { employee: true, ...goalSheetInclude },
+      where: { employee: { managerId }, status: GoalSheetStatus.SUBMITTED },
+      include: goalSheetInclude,
     });
   },
 };

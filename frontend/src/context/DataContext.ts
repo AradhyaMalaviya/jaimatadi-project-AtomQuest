@@ -1,5 +1,5 @@
 import { createContext } from 'react';
-import type { GoalSheet, Goal, CheckIn, AuditEvent } from '../types';
+import type { GoalSheet, Goal, CheckIn, AuditEvent, PerformanceCycle, GoalTemplate } from '../types';
 
 export interface AuditMeta {
   actorId?: string;
@@ -10,14 +10,14 @@ export interface AuditMeta {
 
 export interface DataContextType {
   goalSheets: GoalSheet[];
-  sharedGoals: Goal[];
-  auditEvents: AuditEvent[];
+  templates: GoalTemplate[];
+  cycles: PerformanceCycle[];
+  refresh: () => Promise<void>;
   saveGoalSheet: (sheet: GoalSheet, audit?: AuditMeta) => Promise<void>;
-  getGoalSheetByEmployee: (employeeId: string) => GoalSheet | undefined;
+  getGoalSheetByEmployee: (employeeId: string, cycle?: string) => GoalSheet | undefined;
   getGoalSheetsForManager: (managerId: string) => GoalSheet[];
   updateGoalSheetStatus: (sheetId: string, status: GoalSheet['status'], feedback?: string, audit?: AuditMeta, goals?: Goal[]) => Promise<void>;
   saveCheckIn: (sheetId: string, checkIn: CheckIn, audit?: AuditMeta) => Promise<void>;
-  logAuditEvent: (event: Omit<AuditEvent, 'id' | 'timestamp'> & Partial<Pick<AuditEvent, 'id' | 'timestamp'>>) => Promise<void>;
 }
 
 export const DataContext = createContext<DataContextType | undefined>(undefined);

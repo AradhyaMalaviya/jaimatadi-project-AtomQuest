@@ -1,21 +1,27 @@
 import { FastifyRequest, FastifyReply } from 'fastify';
 import { verifyAccessToken } from '../services/authService';
+import { prisma } from '../db/client';
 
 export const authMiddleware = async (request: FastifyRequest, reply: FastifyReply) => {
+  reply.header('Cache-Control', 'no-store');
+  const token = request.headers.authorization?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!token) return reply.status(401).send({ success: false, message: 'Unauthorized: Missing token' });
+
+  let claims;
   try {
-    const authHeader = request.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return reply.status(401).send({ success: false, message: 'Unauthorized: Missing token' });
-    }
-
-    const token = authHeader.split(' ')[1];
-    const decoded = verifyAccessToken(token);
-
-    // Attach user info to request
-    (request as any).user = decoded;
-  } catch (error) {
+    claims = verifyAccessToken(token);
+  } catch {
     return reply.status(401).send({ success: false, message: 'Unauthorized: Invalid token' });
   }
+
+  const session = await prisma.authSession.findUnique({
+    where: { tokenHash: claims.sessionHash },
+    select: { userId: true, expiresAt: true, user: { select: { role: true } } },
+  });
+  if (!session || session.userId !== claims.userId || session.expiresAt <= new Date()) {
+    return reply.status(401).send({ success: false, message: 'Unauthorized: Session expired' });
+  }
+  (request as any).user = { userId: session.userId, role: session.user.role };
 };
 
 export const requireRole = (roles: string[]) => {

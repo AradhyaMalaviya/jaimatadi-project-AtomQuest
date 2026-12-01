@@ -3,6 +3,7 @@ import type { GoalSheet, Quarter, CheckIn, GoalAchievement } from '../types';
 import { useData } from '../hooks/useData';
 import { useAuth } from '../hooks/useAuth';
 import { calculateScore } from '../utils/scoreCalculator';
+import AmendmentHistory from './AmendmentHistory';
 
 interface ManagerCheckInReviewProps {
   sheet: GoalSheet;
@@ -81,8 +82,9 @@ const ManagerCheckInReview: React.FC<ManagerCheckInReviewProps> = ({ sheet, empl
       </div>
 
       <div style={{ margin: '15px 0' }}>
-        <label style={{ marginRight: '10px' }}><strong>Select Quarter:</strong></label>
-        <select value={selectedQuarter} onChange={handleQuarterChange} style={{ padding: '5px' }}>
+        <AmendmentHistory sheetId={sheet.id} />
+        <label htmlFor="manager-check-in-quarter" style={{ marginRight: '10px' }}><strong>Select Quarter</strong></label>
+        <select id="manager-check-in-quarter" value={selectedQuarter} onChange={handleQuarterChange} style={{ padding: '5px' }}>
           {QUARTERS.map(q => <option key={q} value={q}>{q}</option>)}
         </select>
       </div>
